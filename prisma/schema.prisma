@@ -1,0 +1,107 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id               String   @id @default(cuid())
+  username         String   @unique
+  email            String   @unique
+  passwordHash     String
+  freeTryOnCredits Int      @default(3)
+  privacyMode      String   @default("L1_PRESET")
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  sessions      Session[]
+  bodyProfile   BodyProfile?
+  wardrobeItems WardrobeItem[]
+  analyses      GarmentAnalysis[]
+  tryOnLooks    TryOnLook[]
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique
+  userId    String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model BodyProfile {
+  id              String   @id @default(cuid())
+  userId          String   @unique
+  heightCm        Float
+  weightKg        Float
+  chestCm         Float?
+  waistCm         Float?
+  hipCm           Float?
+  shoulderCm      Float?
+  bodyShape       String?
+  skinTone        String?
+  presetAvatarId  String   @default("female-standard-m")
+  styleMemoryJson String   @default("{\"liked\":[],\"avoid\":[]}")
+  updatedAt       DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model WardrobeItem {
+  id          String   @id @default(cuid())
+  userId      String
+  name        String
+  category    String
+  color       String
+  fitStyle    String
+  season      String?
+  summaryText String
+  createdAt   DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model GarmentAnalysis {
+  id              String   @id @default(cuid())
+  userId          String
+  imageSha256     String
+  title           String?
+  platformTag     String?
+  priceCny        Float?
+  category        String
+  parsedSpecsJson String
+  fitReportJson   String
+  wardrobeScore   Int      @default(0)
+  createdAt       DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, imageSha256])
+}
+
+model TryOnLook {
+  id            String   @id @default(cuid())
+  userId        String
+  title         String
+  slotsJson     String
+  localImageKey String
+  pkGroupName   String?
+  priceCny      Float?
+  platformTag   String?
+  isFavorite    Boolean  @default(false)
+  createdAt     DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isFavorite])
+}

@@ -1,0 +1,30 @@
+# Dependencies
+node_modules/
+
+# Next.js build outputs
+.next/
+out/
+dist/
+build/
+
+# Local SQLite databases
+prisma/*.db
+prisma/*.db-journal
+prisma/*.db-shm
+prisma/*.db-wal
+tests/*.db
+tests/*.db-journal
+*.db
+*.db-journal
+
+# Environment & secrets (never commit real keys)
+.env
+.env.*
+!.env.example
+
+# Misc & temp
+.tmp*
+*.tsbuildinfo
+next-env.d.ts
+.DS_Store
+Thumbs.db

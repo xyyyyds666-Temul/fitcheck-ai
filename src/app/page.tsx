@@ -1,0 +1,124 @@
+import Link from 'next/link';
+import { getCurrentUser } from '@/lib/auth';
+import { buildQuotaSummary } from '@/lib/quota';
+
+const PRIVACY_LABELS: Record<string, string> = {
+  L1_PRESET: 'L1 · 零照片标准数字素体（最高隐私）',
+  L2_BLUR_FACE: 'L2 · 浏览器本地自动遮脸模式',
+  L3_FULL_LOCAL: 'L3 · 真人全貌（原图仅存本机浏览器）',
+};
+
+export default async function HomePage() {
+  const user = await getCurrentUser();
+
+  if (!user) {
+    return (
+      <div className="space-y-10 py-6">
+        <section className="rounded-3xl border border-zinc-200 bg-white p-8 shadow-xs sm:p-12">
+          <div className="max-w-2xl space-y-5">
+            <span className="inline-block rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-900">
+              适配国内全网网购截图 · 零反爬 · 零云端原图留存
+            </span>
+            <h1 className="text-3xl font-bold tracking-tight text-zinc-900 sm:text-4xl">
+              买衣服前截张图，让懂你身材和衣柜的 AI 先帮你避雷
+            </h1>
+            <p className="text-base leading-relaxed text-zinc-600">
+              淘宝、拼多多、小红书、抖音、京东全平台通用。记住你的身高体重三围与家里常穿单品，先免费测尺码和面料坑点，再按需生成虚拟人物试穿与叠穿对比图。
+            </p>
+            <div className="flex flex-wrap gap-3 pt-2">
+              <Link
+                href="/auth"
+                className="rounded-xl bg-zinc-900 px-6 py-3 text-sm font-semibold text-white transition hover:bg-zinc-800"
+              >
+                免费注册 · 领 3 次试穿额度
+              </Link>
+            </div>
+          </div>
+        </section>
+
+        <section className="grid gap-5 sm:grid-cols-3">
+          <div className="rounded-2xl border border-zinc-200 bg-white p-6">
+            <h2 className="text-base font-bold text-zinc-900">毒舌拔草 + 精准尺码测算</h2>
+            <p className="mt-2 text-xs leading-relaxed text-zinc-600">
+              上传衣服截图与商家尺码表（也可一键跳过），结合你的净身高三围计算真实衣长比例，揪出廉价易皱起球面料。
+            </p>
+          </div>
+          <div className="rounded-2xl border border-zinc-200 bg-white p-6">
+            <h2 className="text-base font-bold text-zinc-900">联动家里现有衣橱百搭测试</h2>
+            <p className="mt-2 text-xs leading-relaxed text-zinc-600">
+              个人账号长期记住你衣柜里最常穿的裤子、外套与审美偏好，直接判断新衣服买回家能不能搭出多套造型。
+            </p>
+          </div>
+          <div className="rounded-2xl border border-zinc-200 bg-white p-6">
+            <h2 className="text-base font-bold text-zinc-900">槽位叠穿 + 跨平台同屏 PK</h2>
+            <p className="mt-2 text-xs leading-relaxed text-zinc-600">
+              上衣、裤子、帽子、首饰基于原始人物底座一次合成防人脸漂移，支持 2~4 套跨平台候选并排对比与收藏沉淀。
+            </p>
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  const quota = buildQuotaSummary(user);
+
+  return (
+    <div className="space-y-6">
+      <section className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-xs sm:p-8">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-1.5">
+            <span className="inline-block rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
+              已登录个人工作台 · 账号记忆已隔离激活
+            </span>
+            <h1 className="text-2xl font-bold text-zinc-900">欢迎回来，{user.username}</h1>
+            <p className="text-xs text-zinc-500">
+              绑定邮箱：{user.email} · 当前隐私模式：{PRIVACY_LABELS[user.privacyMode] ?? user.privacyMode}
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs">
+            <div className="font-semibold text-amber-950">
+              剩余免费试穿生图：<span className="text-base font-bold text-orange-700">{quota.freeTryOnCreditsRemaining}</span> 次
+            </div>
+            <div className="mt-0.5 text-amber-800">
+              尺码测算 & 毒舌避雷体检：免费不限次 · 支持 BYOK 自带密钥续用
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-6 grid gap-4 sm:grid-cols-3">
+          <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-4">
+            <div className="text-xs font-medium text-zinc-500">个人身材长期记忆</div>
+            <div className="mt-1 text-sm font-bold text-zinc-900">
+              {user.hasBodyProfile ? '已建立身材档案' : '待建立（身高/体重必填）'}
+            </div>
+            <p className="mt-1 text-xs text-zinc-500">Day 2 开放三档隐私底座与一键物理销毁</p>
+          </div>
+
+          <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-4">
+            <div className="text-xs font-medium text-zinc-500">家里现有常穿衣橱</div>
+            <div className="mt-1 text-sm font-bold text-zinc-900">{user.wardrobeCount} 件主力单品</div>
+            <p className="mt-1 text-xs text-zinc-500">用于评估新衣服买回家能否一衣多搭</p>
+          </div>
+
+          <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-4">
+            <div className="text-xs font-medium text-zinc-500">国内直连模型通道</div>
+            <div className="mt-1 text-sm font-bold text-zinc-900">
+              视觉：{quota.vlmProvider} / 试穿：{quota.tryOnProvider}
+            </div>
+            <p className="mt-1 text-xs text-zinc-500">
+              全局每日实模保护上限：{quota.dailyLiveTryOnCap} 次（默认零费用 Mock）
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section className="rounded-2xl border border-dashed border-zinc-300 bg-white/70 p-8 text-center">
+        <h2 className="text-base font-bold text-zinc-900">Day 1 账号、会话安全与额度底座已就绪</h2>
+        <p className="mx-auto mt-2 max-w-xl text-xs leading-relaxed text-zinc-600">
+          下一步（Day 2 ~ Day 6）将依次在此工作台接入：身材与现有衣橱长期记忆库、`Ctrl+V` 双图/跳过尺码图上传、智谱 GLM-4V-Flash 毒舌避雷体检、槽位防漂移叠穿生图与跨平台同屏 PK 擂台。
+        </p>
+      </section>
+    </div>
+  );
+}

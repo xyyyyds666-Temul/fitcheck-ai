@@ -1,0 +1,281 @@
+import { createHash, randomBytes } from 'node:crypto';
+import type { PrismaClient, User } from '@prisma/client';
+import { cookies } from 'next/headers';
+import { NextResponse } from 'next/server';
+import { prisma } from './db';
+import { PasswordValidationError, hashPassword, verifyPassword } from './password';
+
+export const SESSION_COOKIE_NAME = 'fitcheck_session';
+export const SESSION_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
+
+export type PrivacyMode = 'L1_PRESET' | 'L2_BLUR_FACE' | 'L3_FULL_LOCAL';
+
+export interface PublicUser {
+  id: string;
+  username: string;
+  email: string;
+  freeTryOnCredits: number;
+  privacyMode: PrivacyMode;
+  createdAt: string;
+  hasBodyProfile: boolean;
+  wardrobeCount: number;
+}
+
+export class AuthInputError extends Error {
+  readonly statusCode: number;
+
+  constructor(message: string, statusCode = 400) {
+    super(message);
+    this.name = 'AuthInputError';
+    this.statusCode = statusCode;
+  }
+}
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const USERNAME_PATTERN = /^[\p{L}\p{N}_-]{2,24}$/u;
+// Precomputed dummy scrypt hash to equalize login timing when account does not exist.
+const DUMMY_PASSWORD_HASH =
+  'scrypt$0123456789abcdef0123456789abcdef$' + '0'.repeat(128);
+
+export function hashSessionToken(rawToken: string): string {
+  return createHash('sha256').update(rawToken, 'utf8').digest('hex');
+}
+
+function getInitialFreeCredits(): number {
+  const raw = Number.parseInt(process.env.INITIAL_FREE_TRYON_CREDITS ?? '3', 10);
+  if (!Number.isFinite(raw) || raw < 0 || raw > 50) return 3;
+  return raw;
+}
+
+function toPrivacyMode(raw: string): PrivacyMode {
+  if (raw === 'L2_BLUR_FACE' || raw === 'L3_FULL_LOCAL') return raw;
+  return 'L1_PRESET';
+}
+
+export function sanitizeUser(
+  user: User & {
+    bodyProfile?: { id: string } | null;
+    _count?: { wardrobeItems: number };
+  },
+): PublicUser {
+  return {
+    id: user.id,
+    username: user.username,
+    email: user.email,
+    freeTryOnCredits: user.freeTryOnCredits,
+    privacyMode: toPrivacyMode(user.privacyMode),
+    createdAt: user.createdAt.toISOString(),
+    hasBodyProfile: Boolean(user.bodyProfile),
+    wardrobeCount: user._count?.wardrobeItems ?? 0,
+  };
+}
+
+export async function registerAccount(
+  input: { username: string; email: string; password: string },
+  db: PrismaClient = prisma,
+): Promise<{ user: PublicUser; sessionToken: string; expiresAt: Date }> {
+  const username = (input.username ?? '').trim();
+  const email = (input.email ?? '').trim().toLowerCase();
+  const password = input.password ?? '';
+
+  if (!USERNAME_PATTERN.test(username)) {
+    throw new AuthInputError('用户名需为 2~24 位中英文、数字、下划线或短横线', 400);
+  }
+  if (!EMAIL_PATTERN.test(email) || email.length > 120) {
+    throw new AuthInputError('请输入有效的邮箱地址', 400);
+  }
+
+  let passwordHash: string;
+  try {
+    passwordHash = await hashPassword(password);
+  } catch (err) {
+    if (err instanceof PasswordValidationError) {
+      throw new AuthInputError(err.message, 400);
+    }
+    throw err;
+  }
+
+  const existing = await db.user.findFirst({
+    where: {
+      OR: [{ email }, { username }],
+    },
+    select: { email: true, username: true },
+  });
+
+  if (existing) {
+    const conflictField = existing.email === email ? '该邮箱已被注册' : '该用户名已被占用';
+    throw new AuthInputError(conflictField, 409);
+  }
+
+  const created = await db.user.create({
+    data: {
+      username,
+      email,
+      passwordHash,
+      freeTryOnCredits: getInitialFreeCredits(),
+      privacyMode: 'L1_PRESET',
+    },
+    include: {
+      bodyProfile: { select: { id: true } },
+      _count: { select: { wardrobeItems: true } },
+    },
+  });
+
+  const { sessionToken, expiresAt } = await issueSession(created.id, db);
+  return { user: sanitizeUser(created), sessionToken, expiresAt };
+}
+
+export async function loginAccount(
+  input: { identifier: string; password: string },
+  db: PrismaClient = prisma,
+): Promise<{ user: PublicUser; sessionToken: string; expiresAt: Date }> {
+  const identifier = (input.identifier ?? '').trim();
+  const password = input.password ?? '';
+
+  if (!identifier || !password) {
+    throw new AuthInputError('请输入用户名/邮箱与密码', 400);
+  }
+  if (identifier.length > 120 || password.length > 128) {
+    throw new AuthInputError('账号或密码不正确', 401);
+  }
+
+  const normalizedEmail = identifier.toLowerCase();
+  const found = await db.user.findFirst({
+    where: {
+      OR: [{ email: normalizedEmail }, { username: identifier }],
+    },
+    include: {
+      bodyProfile: { select: { id: true } },
+      _count: { select: { wardrobeItems: true } },
+    },
+  });
+
+  if (!found) {
+    await verifyPassword(password, DUMMY_PASSWORD_HASH);
+    throw new AuthInputError('账号或密码不正确', 401);
+  }
+
+  const matched = await verifyPassword(password, found.passwordHash);
+  if (!matched) {
+    throw new AuthInputError('账号或密码不正确', 401);
+  }
+
+  const { sessionToken, expiresAt } = await issueSession(found.id, db);
+  return { user: sanitizeUser(found), sessionToken, expiresAt };
+}
+
+export async function issueSession(
+  userId: string,
+  db: PrismaClient = prisma,
+  nowMs: number = Date.now(),
+): Promise<{ sessionToken: string; expiresAt: Date }> {
+  const sessionToken = randomBytes(32).toString('hex');
+  const tokenHash = hashSessionToken(sessionToken);
+  const nowDate = new Date(nowMs);
+  const expiresAt = new Date(nowMs + SESSION_TTL_MS);
+
+  await db.session.deleteMany({
+    where: {
+      userId,
+      expiresAt: { lte: nowDate },
+    },
+  });
+
+  await db.session.create({
+    data: {
+      tokenHash,
+      userId,
+      expiresAt,
+    },
+  });
+
+  return { sessionToken, expiresAt };
+}
+
+export async function resolveUserBySessionToken(
+  rawToken: string | undefined | null,
+  db: PrismaClient = prisma,
+  nowMs: number = Date.now(),
+): Promise<PublicUser | null> {
+  if (!rawToken || typeof rawToken !== 'string' || rawToken.length < 16) {
+    return null;
+  }
+
+  const tokenHash = hashSessionToken(rawToken);
+  const session = await db.session.findUnique({
+    where: { tokenHash },
+    include: {
+      user: {
+        include: {
+          bodyProfile: { select: { id: true } },
+          _count: { select: { wardrobeItems: true } },
+        },
+      },
+    },
+  });
+
+  if (!session) return null;
+  if (session.expiresAt.getTime() <= nowMs) {
+    await db.session.delete({ where: { id: session.id } }).catch(() => {});
+    return null;
+  }
+
+  return sanitizeUser(session.user);
+}
+
+export async function revokeSessionByToken(
+  rawToken: string | undefined | null,
+  db: PrismaClient = prisma,
+): Promise<void> {
+  if (!rawToken || typeof rawToken !== 'string') return;
+  const tokenHash = hashSessionToken(rawToken);
+  await db.session.deleteMany({ where: { tokenHash } });
+}
+
+export function buildSessionCookieOptions(expiresAt: Date) {
+  return {
+    httpOnly: true,
+    sameSite: 'lax' as const,
+    secure: process.env.NODE_ENV === 'production',
+    path: '/',
+    expires: expiresAt,
+  };
+}
+
+export async function requireTokenUser(
+  rawToken: string | undefined | null,
+  db: PrismaClient = prisma,
+): Promise<
+  | { ok: true; user: PublicUser }
+  | { ok: false; status: 401; body: { error: 'UNAUTHORIZED'; message: string } }
+> {
+  const user = await resolveUserBySessionToken(rawToken, db);
+  if (!user) {
+    return {
+      ok: false,
+      status: 401,
+      body: { error: 'UNAUTHORIZED', message: '请先登录个人账号后再使用该功能' },
+    };
+  }
+  return { ok: true, user };
+}
+
+export async function getCurrentUser(): Promise<PublicUser | null> {
+  const cookieStore = await cookies();
+  const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+  return resolveUserBySessionToken(token);
+}
+
+export async function requireApiUser(): Promise<
+  { user: PublicUser; response?: never } | { user?: never; response: NextResponse }
+> {
+  const cookieStore = await cookies();
+  const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+  const check = await requireTokenUser(token);
+  if (!check.ok) {
+    return {
+      response: NextResponse.json(check.body, { status: check.status }),
+    };
+  }
+  return { user: check.user };
+}
