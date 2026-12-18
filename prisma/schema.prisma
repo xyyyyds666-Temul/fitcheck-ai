@@ -86,7 +86,8 @@ model GarmentAnalysis {
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  @@index([userId, imageSha256])
+  @@unique([userId, imageSha256])
+  @@index([userId, createdAt])
 }
 
 model TryOnLook {
@@ -104,4 +105,12 @@ model TryOnLook {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, isFavorite])
+}
+
+model LiveUsageCounter {
+  scopeKey  String   @id
+  usedCount Int      @default(0)
+  updatedAt DateTime @updatedAt
+
+  @@index([updatedAt])
 }

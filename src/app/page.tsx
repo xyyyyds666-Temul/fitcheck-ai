@@ -1,4 +1,6 @@
 import Link from 'next/link';
+import { GarmentAnalyzerWorkbench } from '@/components/GarmentAnalyzerWorkbench';
+import { listUserGarmentAnalyses } from '@/lib/analyze';
 import { getCurrentUser } from '@/lib/auth';
 import { buildQuotaSummary } from '@/lib/quota';
 
@@ -61,6 +63,7 @@ export default async function HomePage() {
   }
 
   const quota = buildQuotaSummary(user);
+  const initialAnalyses = await listUserGarmentAnalyses(user.id, 16);
 
   return (
     <div className="space-y-6">
@@ -127,22 +130,12 @@ export default async function HomePage() {
         </div>
       </section>
 
-      <section className="rounded-2xl border border-dashed border-zinc-300 bg-white/70 p-8 text-center">
-        <h2 className="text-base font-bold text-zinc-900">
-          Day 2 个人长期记忆库、三档隐私底座与一键销毁闭环已就绪
-        </h2>
-        <p className="mx-auto mt-2 max-w-xl text-xs leading-relaxed text-zinc-600">
-          现在你可以先完善个人净身高体重、常穿衣橱与三档隐私底座。下一步（Day 3 ~ Day 6）将依次接入：`Ctrl+V` 双图/跳过尺码图上传、智谱 GLM-4V-Flash 毒舌避雷体检、槽位防漂移叠穿生图与跨平台同屏 PK 擂台。
-        </p>
-        <div className="mt-4">
-          <Link
-            href="/profile"
-            className="inline-block rounded-xl bg-zinc-900 px-5 py-2.5 text-xs font-semibold text-white transition hover:bg-zinc-800"
-          >
-            前往配置身材、衣橱与隐私底座
-          </Link>
-        </div>
-      </section>
+      <GarmentAnalyzerWorkbench
+        userId={user.id}
+        activeVlmProvider={quota.vlmProvider}
+        hasBodyProfile={user.hasBodyProfile}
+        initialAnalyses={initialAnalyses}
+      />
     </div>
   );
 }

@@ -598,6 +598,103 @@ export async function processLocalAvatarImage(
   }
 }
 
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        resolve(reader.result);
+      } else {
+        reject(new Error('浏览器本地读取图片编码失败'));
+      }
+    };
+    reader.onerror = () => reject(new Error('浏览器本地读取图片编码失败'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+export interface ProcessedGarmentScreenshot {
+  dataUrl: string;
+  previewBlob: Blob;
+  thumbBlob: Blob;
+  width: number;
+  height: number;
+  sizeKb: number;
+  dominantColor: string;
+}
+
+/**
+ * Normalizes a shopping/garment or size-chart screenshot locally in the browser:
+ * - Validates MIME, file size (<= 15MB), and header dimensions against decompression bombs.
+ * - Paints an opaque white backing (`#FFFFFF`) before drawing so transparent-background PNG product cutouts
+ *   do not turn pitch-black when encoded as compact JPEGs.
+ * - Produces an inference-ready JPEG Data URL (<= 1280px), a preview Blob, a compact 320px thumbnail Blob
+ *   for local IndexedDB history, and a center-region dominant color hint.
+ */
+export async function processLocalGarmentScreenshot(
+  file: Blob,
+  options: { maxDimension?: number; extractThumb?: boolean } = {},
+): Promise<ProcessedGarmentScreenshot> {
+  if (typeof document === 'undefined') {
+    throw new Error('本地商品截图压缩仅可在浏览器端执行');
+  }
+  validateLocalImageFile(file);
+  const decoded = await decodeImageInBrowser(file);
+
+  try {
+    const target = scaleDimensionsToMax(decoded.width, decoded.height, options.maxDimension ?? 1280);
+    const canvas = document.createElement('canvas');
+    canvas.width = target.width;
+    canvas.height = target.height;
+
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) {
+      throw new Error('当前浏览器不支持 Canvas 2D');
+    }
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, target.width, target.height);
+    ctx.drawImage(decoded.source, 0, 0, target.width, target.height);
+
+    const imageData = ctx.getImageData(0, 0, target.width, target.height);
+    const dominantColor = extractDominantColorLabelFromRgba(
+      imageData.data,
+      target.width,
+      target.height,
+    );
+
+    const previewBlob = await canvasToBlob(canvas, 'image/jpeg', 0.84);
+    const dataUrl = await blobToDataUrl(previewBlob);
+
+    let thumbBlob = previewBlob;
+    if (options.extractThumb !== false) {
+      const thumbTarget = scaleDimensionsToMax(decoded.width, decoded.height, 320);
+      const thumbCanvas = document.createElement('canvas');
+      thumbCanvas.width = thumbTarget.width;
+      thumbCanvas.height = thumbTarget.height;
+      const thumbCtx = thumbCanvas.getContext('2d');
+      if (thumbCtx) {
+        thumbCtx.fillStyle = '#FFFFFF';
+        thumbCtx.fillRect(0, 0, thumbTarget.width, thumbTarget.height);
+        thumbCtx.drawImage(decoded.source, 0, 0, thumbTarget.width, thumbTarget.height);
+        thumbBlob = await canvasToBlob(thumbCanvas, 'image/jpeg', 0.78);
+      }
+    }
+
+    return {
+      dataUrl,
+      previewBlob,
+      thumbBlob,
+      width: target.width,
+      height: target.height,
+      sizeKb: Math.max(1, Math.round(previewBlob.size / 1024)),
+      dominantColor,
+    };
+  } finally {
+    decoded.cleanup();
+  }
+}
+
 export async function processLocalWardrobeThumbnail(
   file: Blob,
 ): Promise<{ blob: Blob; dominantColor: string }> {

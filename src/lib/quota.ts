@@ -29,6 +29,12 @@ export function getDailyLiveTryOnCap(): number {
   return parsed;
 }
 
+export function getDailyLiveVlmCap(): number {
+  const parsed = Number.parseInt(process.env.DAILY_LIVE_VLM_CAP ?? '200', 10);
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100000) return 200;
+  return parsed;
+}
+
 export function buildQuotaSummary(user: PublicUser): QuotaSummary {
   return {
     userId: user.id,

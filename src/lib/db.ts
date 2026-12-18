@@ -2,6 +2,7 @@ import { PrismaClient } from '@prisma/client';
 
 const globalForPrisma = globalThis as unknown as {
   fitcheckPrisma?: PrismaClient;
+  fitcheckPrismaOverride?: PrismaClient;
 };
 
 export const prisma: PrismaClient =
@@ -12,4 +13,8 @@ export const prisma: PrismaClient =
 
 if (process.env.NODE_ENV !== 'production') {
   globalForPrisma.fitcheckPrisma = prisma;
+}
+
+export function getPrismaClient(): PrismaClient {
+  return globalForPrisma.fitcheckPrismaOverride ?? prisma;
 }

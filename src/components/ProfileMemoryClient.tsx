@@ -2,7 +2,6 @@
 
 import { useRouter } from 'next/navigation';
 import { useEffect, useId, useRef, useState } from 'react';
-import type { PrivacyMode } from '@/lib/auth';
 import {
   ACCOUNT_LIFECYCLE_CHANNEL,
   type AccountLifecycleMessage,
@@ -33,14 +32,15 @@ import {
 import {
   BODY_SHAPE_OPTIONS,
   DESTROY_CONFIRM_PHRASE,
+  type PrivacyMode,
   SKIN_TONE_OPTIONS,
-  WARDROBE_CATEGORIES,
-  WARDROBE_CATEGORY_LABELS,
   type SerializedBodyProfile,
   type SerializedWardrobeItem,
   type UserMemorySnapshot,
+  WARDROBE_CATEGORIES,
+  WARDROBE_CATEGORY_LABELS,
   type WardrobeCategory,
-} from '@/lib/profile';
+} from '@/lib/profile-shared';
 
 interface ProfileMemoryClientProps {
   initialSnapshot: UserMemorySnapshot;
@@ -326,6 +326,7 @@ export function ProfileMemoryClient({ initialSnapshot }: ProfileMemoryClientProp
         if (!unmountedRef.current && !destroyingRef.current && storedThumbs.length > 0) {
           const nextMap: Record<string, string> = {};
           for (const rec of storedThumbs) {
+            if (rec.itemId.startsWith('analysis:')) continue;
             nextMap[rec.itemId] = URL.createObjectURL(rec.blob);
           }
           for (const oldUrl of Object.values(thumbUrlsRef.current)) {

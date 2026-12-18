@@ -2,13 +2,14 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { PrismaClient, User } from '@prisma/client';
 import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
-import { prisma } from './db';
+import { getPrismaClient, prisma } from './db';
 import { PasswordValidationError, hashPassword, verifyPassword } from './password';
+import type { PrivacyMode } from './profile-shared';
+
+export type { PrivacyMode } from './profile-shared';
 
 export const SESSION_COOKIE_NAME = 'fitcheck_session';
 export const SESSION_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
-
-export type PrivacyMode = 'L1_PRESET' | 'L2_BLUR_FACE' | 'L3_FULL_LOCAL';
 
 export interface PublicUser {
   id: string;
@@ -260,18 +261,46 @@ export async function requireTokenUser(
   return { ok: true, user };
 }
 
+function extractCookieFromHeader(cookieHeader: string | null, name: string): string | null {
+  if (!cookieHeader) return null;
+  for (const segment of cookieHeader.split(';')) {
+    const eqIndex = segment.indexOf('=');
+    if (eqIndex === -1) continue;
+    const key = segment.slice(0, eqIndex).trim();
+    if (key !== name) continue;
+    const rawValue = segment.slice(eqIndex + 1).trim();
+    try {
+      return decodeURIComponent(rawValue);
+    } catch {
+      return rawValue;
+    }
+  }
+  return null;
+}
+
 export async function getCurrentUser(): Promise<PublicUser | null> {
   const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-  return resolveUserBySessionToken(token);
+  return resolveUserBySessionToken(token, getPrismaClient());
 }
 
-export async function requireApiUser(): Promise<
+export async function requireApiUser(
+  request?: Request,
+  db: PrismaClient = getPrismaClient(),
+): Promise<
   { user: PublicUser; response?: never } | { user?: never; response: NextResponse }
 > {
-  const cookieStore = await cookies();
-  const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-  const check = await requireTokenUser(token);
+  let token: string | undefined | null = null;
+  try {
+    const cookieStore = await cookies();
+    token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+  } catch {
+    if (request) {
+      token = extractCookieFromHeader(request.headers.get('cookie'), SESSION_COOKIE_NAME);
+    }
+  }
+
+  const check = await requireTokenUser(token, db);
   if (!check.ok) {
     return {
       response: NextResponse.json(check.body, { status: check.status }),
