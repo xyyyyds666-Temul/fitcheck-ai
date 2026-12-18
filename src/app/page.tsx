@@ -87,19 +87,33 @@ export default async function HomePage() {
         </div>
 
         <div className="mt-6 grid gap-4 sm:grid-cols-3">
-          <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-4">
-            <div className="text-xs font-medium text-zinc-500">个人身材长期记忆</div>
+          <Link
+            href="/profile"
+            className="group rounded-xl border border-zinc-200 bg-zinc-50/70 p-4 transition hover:border-zinc-900 hover:bg-white"
+          >
+            <div className="flex items-center justify-between text-xs font-medium text-zinc-500">
+              <span>个人身材长期记忆</span>
+              <span className="text-orange-700 group-hover:underline">管理档案 →</span>
+            </div>
             <div className="mt-1 text-sm font-bold text-zinc-900">
               {user.hasBodyProfile ? '已建立身材档案' : '待建立（身高/体重必填）'}
             </div>
-            <p className="mt-1 text-xs text-zinc-500">Day 2 开放三档隐私底座与一键物理销毁</p>
-          </div>
+            <p className="mt-1 text-xs text-zinc-500">
+              支持 L1 素体 / L2 本地自动遮脸 / L3 本机原图与一键物理销毁
+            </p>
+          </Link>
 
-          <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-4">
-            <div className="text-xs font-medium text-zinc-500">家里现有常穿衣橱</div>
+          <Link
+            href="/profile"
+            className="group rounded-xl border border-zinc-200 bg-zinc-50/70 p-4 transition hover:border-zinc-900 hover:bg-white"
+          >
+            <div className="flex items-center justify-between text-xs font-medium text-zinc-500">
+              <span>家里现有常穿衣橱</span>
+              <span className="text-orange-700 group-hover:underline">增删单品 →</span>
+            </div>
             <div className="mt-1 text-sm font-bold text-zinc-900">{user.wardrobeCount} 件主力单品</div>
             <p className="mt-1 text-xs text-zinc-500">用于评估新衣服买回家能否一衣多搭</p>
-          </div>
+          </Link>
 
           <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-4">
             <div className="text-xs font-medium text-zinc-500">国内直连模型通道</div>
@@ -114,10 +128,20 @@ export default async function HomePage() {
       </section>
 
       <section className="rounded-2xl border border-dashed border-zinc-300 bg-white/70 p-8 text-center">
-        <h2 className="text-base font-bold text-zinc-900">Day 1 账号、会话安全与额度底座已就绪</h2>
+        <h2 className="text-base font-bold text-zinc-900">
+          Day 2 个人长期记忆库、三档隐私底座与一键销毁闭环已就绪
+        </h2>
         <p className="mx-auto mt-2 max-w-xl text-xs leading-relaxed text-zinc-600">
-          下一步（Day 2 ~ Day 6）将依次在此工作台接入：身材与现有衣橱长期记忆库、`Ctrl+V` 双图/跳过尺码图上传、智谱 GLM-4V-Flash 毒舌避雷体检、槽位防漂移叠穿生图与跨平台同屏 PK 擂台。
+          现在你可以先完善个人净身高体重、常穿衣橱与三档隐私底座。下一步（Day 3 ~ Day 6）将依次接入：`Ctrl+V` 双图/跳过尺码图上传、智谱 GLM-4V-Flash 毒舌避雷体检、槽位防漂移叠穿生图与跨平台同屏 PK 擂台。
         </p>
+        <div className="mt-4">
+          <Link
+            href="/profile"
+            className="inline-block rounded-xl bg-zinc-900 px-5 py-2.5 text-xs font-semibold text-white transition hover:bg-zinc-800"
+          >
+            前往配置身材、衣橱与隐私底座
+          </Link>
+        </div>
       </section>
     </div>
   );

@@ -1,9 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import test, { after, before } from 'node:test';
-import { PrismaClient } from '@prisma/client';
+import type { PrismaClient } from '@prisma/client';
 import {
   AuthInputError,
   hashSessionToken,
@@ -15,87 +12,19 @@ import {
 } from '../src/lib/auth.ts';
 import { hashPassword, verifyPassword } from '../src/lib/password.ts';
 import { buildQuotaSummary } from '../src/lib/quota.ts';
+import { createIsolatedTestDatabase } from './helpers/test-db.mts';
 
-let tempDir = '';
 let db: PrismaClient;
+let cleanupDb: (() => Promise<void>) | null = null;
 
 before(async () => {
-  tempDir = mkdtempSync(join(tmpdir(), 'fitcheck-day1-test-'));
-  const dbPath = join(tempDir, 'test.db').replace(/\\/g, '/');
-  db = new PrismaClient({
-    datasources: {
-      db: { url: `file:${dbPath}` },
-    },
-  });
-
-  await db.$executeRawUnsafe(`
-    CREATE TABLE "User" (
-      "id" TEXT NOT NULL PRIMARY KEY,
-      "username" TEXT NOT NULL,
-      "email" TEXT NOT NULL,
-      "passwordHash" TEXT NOT NULL,
-      "freeTryOnCredits" INTEGER NOT NULL DEFAULT 3,
-      "privacyMode" TEXT NOT NULL DEFAULT 'L1_PRESET',
-      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      "updatedAt" DATETIME NOT NULL
-    );
-  `);
-  await db.$executeRawUnsafe(`CREATE UNIQUE INDEX "User_username_key" ON "User"("username");`);
-  await db.$executeRawUnsafe(`CREATE UNIQUE INDEX "User_email_key" ON "User"("email");`);
-
-  await db.$executeRawUnsafe(`
-    CREATE TABLE "Session" (
-      "id" TEXT NOT NULL PRIMARY KEY,
-      "tokenHash" TEXT NOT NULL,
-      "userId" TEXT NOT NULL,
-      "expiresAt" DATETIME NOT NULL,
-      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      CONSTRAINT "Session_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User" ("id") ON DELETE CASCADE ON UPDATE CASCADE
-    );
-  `);
-  await db.$executeRawUnsafe(`CREATE UNIQUE INDEX "Session_tokenHash_key" ON "Session"("tokenHash");`);
-
-  await db.$executeRawUnsafe(`
-    CREATE TABLE "BodyProfile" (
-      "id" TEXT NOT NULL PRIMARY KEY,
-      "userId" TEXT NOT NULL,
-      "heightCm" REAL NOT NULL,
-      "weightKg" REAL NOT NULL,
-      "chestCm" REAL,
-      "waistCm" REAL,
-      "hipCm" REAL,
-      "shoulderCm" REAL,
-      "bodyShape" TEXT,
-      "skinTone" TEXT,
-      "presetAvatarId" TEXT NOT NULL DEFAULT 'female-standard-m',
-      "styleMemoryJson" TEXT NOT NULL DEFAULT '{"liked":[],"avoid":[]}',
-      "updatedAt" DATETIME NOT NULL,
-      CONSTRAINT "BodyProfile_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User" ("id") ON DELETE CASCADE ON UPDATE CASCADE
-    );
-  `);
-  await db.$executeRawUnsafe(`CREATE UNIQUE INDEX "BodyProfile_userId_key" ON "BodyProfile"("userId");`);
-
-  await db.$executeRawUnsafe(`
-    CREATE TABLE "WardrobeItem" (
-      "id" TEXT NOT NULL PRIMARY KEY,
-      "userId" TEXT NOT NULL,
-      "name" TEXT NOT NULL,
-      "category" TEXT NOT NULL,
-      "color" TEXT NOT NULL,
-      "fitStyle" TEXT NOT NULL,
-      "season" TEXT,
-      "summaryText" TEXT NOT NULL,
-      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      CONSTRAINT "WardrobeItem_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User" ("id") ON DELETE CASCADE ON UPDATE CASCADE
-    );
-  `);
+  const isolated = await createIsolatedTestDatabase('fitcheck-day1-test-');
+  db = isolated.db;
+  cleanupDb = isolated.cleanup;
 });
 
 after(async () => {
-  await db?.$disconnect();
-  if (tempDir) {
-    rmSync(tempDir, { recursive: true, force: true });
-  }
+  await cleanupDb?.();
 });
 
 test('password hashing uses unique salt and constant-time verification', async () => {

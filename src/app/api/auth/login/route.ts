@@ -5,16 +5,16 @@ import {
   buildSessionCookieOptions,
   loginAccount,
 } from '@/lib/auth';
+import { readBoundedJsonBody, verifySameOriginMutation } from '@/lib/security';
 
 export async function POST(request: Request) {
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: 'INVALID_JSON', message: '请求数据格式不正确' }, { status: 400 });
-  }
+  const csrfDenied = verifySameOriginMutation(request, { requireJsonContentType: true });
+  if (csrfDenied) return csrfDenied;
 
-  const record = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+  const parsed = await readBoundedJsonBody(request, 16 * 1024);
+  if (!parsed.ok) return parsed.response;
+
+  const record = parsed.data;
   const identifier = typeof record.identifier === 'string' ? record.identifier : '';
   const password = typeof record.password === 'string' ? record.password : '';
 

@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 440" fill="none">
+  <rect width="240" height="440" rx="20" fill="#FAF8F5"/>
+  <line x1="28" y1="95" x2="212" y2="95" stroke="#E4E4E7" stroke-dasharray="4 4"/>
+  <line x1="28" y1="175" x2="212" y2="175" stroke="#FDBA74" stroke-dasharray="4 4"/>
+  <line x1="28" y1="232" x2="212" y2="232" stroke="#FB923C" stroke-dasharray="4 4"/>
+  <text x="18" y="91" fill="#71717A" font-size="9" font-family="sans-serif">窄肩线</text>
+  <text x="18" y="171" fill="#C2410C" font-size="9" font-family="sans-serif">收腰线</text>
+  <text x="18" y="228" fill="#C2410C" font-size="9" font-family="sans-serif">宽胯臀</text>
+  <circle cx="120" cy="53" r="21" fill="#E4E4E7" stroke="#52525B" stroke-width="2"/>
+  <rect x="113" y="74" width="14" height="15" rx="4" fill="#E4E4E7"/>
+  <path d="M88 95 C98 88, 142 88, 152 95 L142 175 L98 175 Z" fill="#F4F4F5" stroke="#27272A" stroke-width="2"/>
+  <path d="M98 175 L142 175 C158 196, 166 218, 164 236 L145 392 L126 392 L120 256 L114 392 L95 392 L76 236 C74 218, 82 196, 98 175 Z" fill="#E4E4E7" stroke="#27272A" stroke-width="2"/>
+  <path d="M88 95 L72 212 L83 214 L96 123" fill="#F4F4F5" stroke="#52525B" stroke-width="1.8"/>
+  <path d="M152 95 L168 212 L157 214 L144 123" fill="#F4F4F5" stroke="#52525B" stroke-width="1.8"/>
+  <rect x="56" y="404" width="128" height="20" rx="10" fill="#18181B"/>
+  <text x="120" y="418" text-anchor="middle" fill="#FAF8F5" font-size="10" font-family="sans-serif">L1 梨形微丰 M/L</text>
+</svg>

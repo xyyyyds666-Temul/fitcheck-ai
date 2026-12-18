@@ -1,8 +1,12 @@
 import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
 import { SESSION_COOKIE_NAME, revokeSessionByToken } from '@/lib/auth';
+import { verifySameOriginMutation } from '@/lib/security';
 
-export async function POST() {
+export async function POST(request: Request) {
+  const csrfDenied = verifySameOriginMutation(request);
+  if (csrfDenied) return csrfDenied;
+
   const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
   try {

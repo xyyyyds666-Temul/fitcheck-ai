@@ -43,14 +43,14 @@ export function Navbar({ user }: NavbarProps) {
             </div>
           </Link>
 
-          <nav className="hidden items-center gap-5 text-sm font-medium text-zinc-600 md:flex">
+          <nav className="flex items-center gap-4 text-xs font-medium text-zinc-600 sm:gap-5 sm:text-sm">
             <Link href="/" className="transition hover:text-zinc-950">
               穿搭工作台
             </Link>
-            <span className="cursor-not-allowed text-zinc-400" title="Day 2 开放">
+            <Link href="/profile" className="transition hover:text-zinc-950">
               身材与衣橱记忆
-            </span>
-            <span className="cursor-not-allowed text-zinc-400" title="Day 6 开放">
+            </Link>
+            <span className="hidden cursor-not-allowed text-zinc-400 md:inline" title="Day 6 开放">
               跨平台 PK 擂台
             </span>
           </nav>

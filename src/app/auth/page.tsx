@@ -1,7 +1,7 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 type AuthMode = 'login' | 'register';
 
@@ -14,6 +14,14 @@ export default function AuthPage() {
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [destroyedNotice, setDestroyedNotice] = useState(false);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('destroyed') === '1') {
+      setDestroyedNotice(true);
+    }
+  }, []);
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -90,6 +98,15 @@ export default function AuthPage() {
       </section>
 
       <section className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm sm:p-8 md:col-span-6">
+        {destroyedNotice ? (
+          <div
+            role="status"
+            className="mb-5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-900"
+          >
+            该账号在本机浏览器的隐私照片缓存与服务端全部记录均已核验销毁归零。你可以随时重新注册新账号。
+          </div>
+        ) : null}
+
         <div className="mb-6 grid grid-cols-2 rounded-xl bg-zinc-100 p-1 text-xs font-semibold">
           <button
             type="button"
