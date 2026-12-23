@@ -248,7 +248,8 @@ test('dual-image & skip-chart modes, SHA-256 cache metadata clearing, concurrenc
     { db },
   );
   assert.equal(dual.cacheHit, false);
-  assert.equal(dual.analysis.parsedSpecs.sizeChartSource, 'ocr_from_chart');
+  assert.equal(dual.analysis.parsedSpecs.sizeChartSource, 'mock_from_chart');
+  assert.equal(dual.analysis.fitReport.isSimulatedData, true);
   assert.ok(dual.analysis.parsedSpecs.sizeChart.length >= 3);
   assert.equal(dual.analysis.platformTag, '淘宝');
   assert.equal(dual.analysis.priceCny, 129);

@@ -156,14 +156,14 @@ test('L2 local face masking covers 100% full-width fallback (off-center faces), 
   assert.equal(rgba[torsoIdx + 2], 210);
   assert.equal(extractDominantColorLabelFromRgba(rgba, width, height), '藏青/深蓝');
 
-  // Multi-face detection masks ALL detected faces (e.g. primary subject + bystander in mirror).
+  // Multi-face detection masks ALL detected faces + overlays full-width top safety band by default (or face-only when overlayTopBand=false).
   const multiBuf = new Uint8ClampedArray(width * height * 4).fill(242);
   const multiPlan = computeHeadMaskRects(width, height, 0.24, [
     { x: 12, y: 18, width: 18, height: 20 },
     { x: 68, y: 55, width: 16, height: 18 },
   ]);
-  assert.equal(multiPlan.strategy, 'face-detector');
-  assert.equal(multiPlan.rects.length, 2);
+  assert.equal(multiPlan.strategy, 'face-detector+top-band');
+  assert.equal(multiPlan.rects.length, 3);
   for (const rect of multiPlan.rects) {
     applyIrreversibleFaceMaskToRgba(multiBuf, width, height, rect, 8);
   }
@@ -171,6 +171,19 @@ test('L2 local face masking covers 100% full-width fallback (off-center faces), 
   const face2Idx = (62 * width + 74) * 4;
   assert.notEqual(multiBuf[face1Idx], 242);
   assert.notEqual(multiBuf[face2Idx], 242);
+
+  const faceOnlyPlan = computeHeadMaskRects(
+    width,
+    height,
+    0.24,
+    [
+      { x: 12, y: 18, width: 18, height: 20 },
+      { x: 68, y: 55, width: 16, height: 18 },
+    ],
+    { overlayTopBand: false },
+  );
+  assert.equal(faceOnlyPlan.strategy, 'face-detector');
+  assert.equal(faceOnlyPlan.rects.length, 2);
 });
 
 test('Destroying barrier synchronously blocks late local media writes to prevent race re-creation', async () => {

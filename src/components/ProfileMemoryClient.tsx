@@ -5,18 +5,18 @@ import { useEffect, useId, useRef, useState } from 'react';
 import {
   ACCOUNT_LIFECYCLE_CHANNEL,
   type AccountLifecycleMessage,
-  broadcastAccountLifecycle,
   closeAllActiveLocalMediaConnections,
   deleteLocalAvatar,
   deleteLocalGarmentThumb,
+  executePrivacyTierTransition,
+  executeVerifiedAccountDestroy,
   getLocalAvatar,
+  isAvatarIncompatibleWithPrivacyMode,
   listLocalGarmentThumbs,
-  markUserMediaDestroying,
-  purgeUserLocalMediaVerified,
+  reconcileLocalAvatarWithPrivacyMode,
   saveLocalAvatar,
   saveLocalGarmentThumb,
   setLocalDestroyingBarrier,
-  unmarkUserMediaDestroying,
 } from '@/lib/idb-media';
 import {
   type FaceMaskStrategy,
@@ -156,10 +156,14 @@ function formatAvatarPrivacyBadge(meta: LocalAvatarUiMeta): string {
   if (meta.mode !== 'L2_BLUR_FACE') {
     return '本机隔离原图';
   }
+  const ratioPct = Math.round((meta.headMaskRatio ?? 0.24) * 100);
+  if (meta.maskStrategy === 'face-detector+top-band') {
+    return `已遮挡 ${meta.detectedFaceCount ?? 1} 处面部 + 顶部 ${ratioPct}% 全宽带`;
+  }
   if (meta.maskStrategy === 'face-detector') {
     return `已自动遮挡 ${meta.detectedFaceCount ?? 1} 处面部`;
   }
-  return '已遮挡顶部全宽安全带';
+  return `已遮挡顶部 ${ratioPct}% 全宽安全带`;
 }
 
 interface LocalAvatarUiMeta {
@@ -168,9 +172,16 @@ interface LocalAvatarUiMeta {
   height: number;
   sizeKb: number;
   headMaskRatio?: number;
+  overlayTopBand?: boolean;
   maskStrategy?: FaceMaskStrategy;
   detectedFaceCount?: number;
   updatedAt: string;
+}
+
+interface StagedL2AvatarDraft {
+  blob: Blob;
+  previewUrl: string;
+  meta: LocalAvatarUiMeta;
 }
 
 export function ProfileMemoryClient({ initialSnapshot }: ProfileMemoryClientProps) {
@@ -188,10 +199,13 @@ export function ProfileMemoryClient({ initialSnapshot }: ProfileMemoryClientProp
     initialManualPreset,
   );
   const [headMaskRatio, setHeadMaskRatio] = useState<number>(0.24);
+  const [overlayTopBand, setOverlayTopBand] = useState<boolean>(true);
+  const [stagedL2Draft, setStagedL2Draft] = useState<StagedL2AvatarDraft | null>(null);
   const [localAvatarPreviewUrl, setLocalAvatarPreviewUrl] = useState<string | null>(null);
   const [localAvatarMeta, setLocalAvatarMeta] = useState<LocalAvatarUiMeta | null>(null);
   const [privacySyncing, setPrivacySyncing] = useState(false);
   const [avatarProcessing, setAvatarProcessing] = useState(false);
+  const [previewRecomputing, setPreviewRecomputing] = useState(false);
   const [privacyStatusMsg, setPrivacyStatusMsg] = useState<string | null>(null);
   const [privacyErrorMsg, setPrivacyErrorMsg] = useState<string | null>(null);
 
@@ -251,10 +265,31 @@ export function ProfileMemoryClient({ initialSnapshot }: ProfileMemoryClientProp
 
   const inputRefs = useRef<Partial<Record<MeasurementFieldKey, HTMLInputElement | null>>>({});
   const avatarUrlRef = useRef<string | null>(null);
+  const stagedL2UrlRef = useRef<string | null>(null);
+  const stagedL2RawFileRef = useRef<Blob | null>(null);
+  const previewDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const localAvatarMetaRef = useRef<LocalAvatarUiMeta | null>(null);
   const thumbUrlsRef = useRef<Record<string, string>>({});
   const pendingThumbUrlRef = useRef<string | null>(null);
 
+  function clearPreviewDebounceTimer() {
+    if (previewDebounceTimerRef.current !== null) {
+      clearTimeout(previewDebounceTimerRef.current);
+      previewDebounceTimerRef.current = null;
+    }
+  }
+
+  function releaseStagedL2DraftMemory() {
+    clearPreviewDebounceTimer();
+    stagedL2RawFileRef.current = null;
+    if (stagedL2UrlRef.current) {
+      URL.revokeObjectURL(stagedL2UrlRef.current);
+      stagedL2UrlRef.current = null;
+    }
+  }
+
   function releaseAllPreviewObjectUrls() {
+    releaseStagedL2DraftMemory();
     if (avatarUrlRef.current) {
       URL.revokeObjectURL(avatarUrlRef.current);
       avatarUrlRef.current = null;
@@ -274,51 +309,47 @@ export function ProfileMemoryClient({ initialSnapshot }: ProfileMemoryClientProp
 
     async function hydrateLocalMedia() {
       try {
-        const storedAvatar = await getLocalAvatar(initialSnapshot.userId);
-        if (!unmountedRef.current && !destroyingRef.current && storedAvatar) {
-          const activeTier = currentPrivacyModeRef.current;
-          const isLegacyL2WithoutStrategy =
-            storedAvatar.mode === 'L2_BLUR_FACE' && !storedAvatar.maskStrategy;
-          const incompatibleWithActiveTier =
-            activeTier === 'L1_PRESET' ||
-            (activeTier === 'L2_BLUR_FACE' && storedAvatar.mode === 'L3_FULL_LOCAL') ||
-            isLegacyL2WithoutStrategy;
-
-          if (incompatibleWithActiveTier) {
-            try {
-              await deleteLocalAvatar(initialSnapshot.userId);
-              const verifyAfterHydrateClean = await getLocalAvatar(initialSnapshot.userId);
-              if (verifyAfterHydrateClean !== null) {
-                throw new Error('残留未释放');
+        try {
+          const reconciled = await reconcileLocalAvatarWithPrivacyMode(
+            initialSnapshot.userId,
+            currentPrivacyModeRef.current,
+          );
+          if (!unmountedRef.current && !destroyingRef.current) {
+            if (reconciled.purgedLegacyL2) {
+              setPrivacyStatusMsg('已清理旧格式遮脸缓存，请重新选择照片生成新版可叠加全宽遮罩图');
+            }
+            const storedAvatar = reconciled.storedAvatar;
+            if (storedAvatar) {
+              const objUrl = URL.createObjectURL(storedAvatar.blob);
+              if (avatarUrlRef.current) URL.revokeObjectURL(avatarUrlRef.current);
+              avatarUrlRef.current = objUrl;
+              const hydratedMeta: LocalAvatarUiMeta = {
+                mode: storedAvatar.mode,
+                width: storedAvatar.width,
+                height: storedAvatar.height,
+                sizeKb: Math.max(1, Math.round(storedAvatar.blob.size / 1024)),
+                headMaskRatio: storedAvatar.headMaskRatio,
+                overlayTopBand: storedAvatar.overlayTopBand,
+                maskStrategy: storedAvatar.maskStrategy,
+                detectedFaceCount: storedAvatar.detectedFaceCount,
+                updatedAt: storedAvatar.updatedAt,
+              };
+              localAvatarMetaRef.current = hydratedMeta;
+              setLocalAvatarPreviewUrl(objUrl);
+              setLocalAvatarMeta(hydratedMeta);
+              if (storedAvatar.headMaskRatio) {
+                setHeadMaskRatio(storedAvatar.headMaskRatio);
               }
-              if (!unmountedRef.current && isLegacyL2WithoutStrategy) {
-                setPrivacyStatusMsg('已清理旧格式遮脸缓存，请重新选择照片生成新版全宽/多人脸遮挡图');
-              }
-            } catch {
-              if (!unmountedRef.current) {
-                setPrivacyErrorMsg(
-                  '检测到本机残留与当前隐私档位不兼容的旧照片且暂时被占用无法自动清理，请关闭其他标签页后刷新或手动清除',
-                );
+              if (storedAvatar.overlayTopBand !== undefined) {
+                setOverlayTopBand(storedAvatar.overlayTopBand);
               }
             }
-          } else {
-            const objUrl = URL.createObjectURL(storedAvatar.blob);
-            if (avatarUrlRef.current) URL.revokeObjectURL(avatarUrlRef.current);
-            avatarUrlRef.current = objUrl;
-            setLocalAvatarPreviewUrl(objUrl);
-            setLocalAvatarMeta({
-              mode: storedAvatar.mode,
-              width: storedAvatar.width,
-              height: storedAvatar.height,
-              sizeKb: Math.max(1, Math.round(storedAvatar.blob.size / 1024)),
-              headMaskRatio: storedAvatar.headMaskRatio,
-              maskStrategy: storedAvatar.maskStrategy,
-              detectedFaceCount: storedAvatar.detectedFaceCount,
-              updatedAt: storedAvatar.updatedAt,
-            });
-            if (storedAvatar.headMaskRatio) {
-              setHeadMaskRatio(storedAvatar.headMaskRatio);
-            }
+          }
+        } catch {
+          if (!unmountedRef.current) {
+            setPrivacyErrorMsg(
+              '检测到本机残留与当前隐私档位不兼容的旧照片且暂时被占用无法自动清理，请关闭其他标签页后刷新或手动清除',
+            );
           }
         }
 
@@ -357,6 +388,8 @@ export function ProfileMemoryClient({ initialSnapshot }: ProfileMemoryClientProp
             mediaOpSeqRef.current += 1;
             closeAllActiveLocalMediaConnections();
             releaseAllPreviewObjectUrls();
+            setStagedL2Draft(null);
+            localAvatarMetaRef.current = null;
             setLocalAvatarPreviewUrl(null);
             setLocalAvatarMeta(null);
             setWardrobeThumbUrls({});
@@ -369,6 +402,21 @@ export function ProfileMemoryClient({ initialSnapshot }: ProfileMemoryClientProp
           } else if (msg.type === 'ACCOUNT_DESTROYED') {
             router.push('/auth?destroyed=1');
             router.refresh();
+          } else if (msg.type === 'PRIVACY_TIER_CHANGED') {
+            currentPrivacyModeRef.current = msg.privacyMode;
+            setPrivacyMode(msg.privacyMode);
+            releaseStagedL2DraftMemory();
+            setStagedL2Draft(null);
+            const currentMeta = localAvatarMetaRef.current;
+            if (currentMeta && isAvatarIncompatibleWithPrivacyMode(currentMeta, msg.privacyMode)) {
+              if (avatarUrlRef.current) {
+                URL.revokeObjectURL(avatarUrlRef.current);
+                avatarUrlRef.current = null;
+              }
+              localAvatarMetaRef.current = null;
+              setLocalAvatarPreviewUrl(null);
+              setLocalAvatarMeta(null);
+            }
           }
         };
       } catch {
@@ -403,24 +451,26 @@ export function ProfileMemoryClient({ initialSnapshot }: ProfileMemoryClientProp
   const effectivePresetAvatarId = manualPresetAvatarId ?? recommendedAvatarId;
   const activePresetAvatar = getPresetAvatarById(effectivePresetAvatarId);
   const isProfileOrPrivacyBusy =
-    privacySyncing || savingProfile || avatarProcessing || destroying;
+    privacySyncing || savingProfile || avatarProcessing || previewRecomputing || destroying;
+  const isSliderDisabled = privacySyncing || savingProfile || avatarProcessing || destroying;
 
   function clearAvatarPreviewState() {
+    releaseStagedL2DraftMemory();
+    setStagedL2Draft(null);
     if (avatarUrlRef.current) {
       URL.revokeObjectURL(avatarUrlRef.current);
       avatarUrlRef.current = null;
     }
+    localAvatarMetaRef.current = null;
     setLocalAvatarPreviewUrl(null);
     setLocalAvatarMeta(null);
   }
 
   /**
-   * Serialized, fail-closed privacy tier & preset avatar transition:
-   * 1. Mutually exclusive with profile PUT and avatar uploads (no concurrent race).
-   * 2. Inspects the REAL IndexedDB record (`getLocalAvatar`), never relying on potentially unhydrated `localAvatarMeta`.
-   * 3. Commits server PATCH BEFORE touching local photos so transient network failures never destroy user photos.
-   * 4. Performs local deletion of incompatible higher-exposure photos and verifies `getLocalAvatar === null`;
-   *    if local deletion fails, rolls back server privacyMode and fails closed with an explicit error.
+   * Delegates privacy tier & preset avatar transition to `executePrivacyTierTransition`,
+   * which runs independently of React component unmounting so navigating away mid-request
+   * NEVER skips deleting higher-exposure L3 local photos, and completion is only announced
+   * AFTER physical removal is verified.
    */
   async function handleSelectPrivacyTier(
     nextMode: PrivacyMode,
@@ -439,145 +489,243 @@ export function ProfileMemoryClient({ initialSnapshot }: ProfileMemoryClientProp
     const prevManualPreset = manualPresetAvatarId;
     const hasExplicitPresetChange = explicitPresetId !== undefined;
 
+    // Immediately drop any unsaved L2 raw source file in memory when changing privacy settings.
+    mediaOpSeqRef.current += 1;
+    releaseStagedL2DraftMemory();
+    setStagedL2Draft(null);
+
     privacySyncingRef.current = true;
     setPrivacySyncing(true);
     setPrivacyErrorMsg(null);
-    setPrivacyStatusMsg('正在同步隐私设置...');
+    setPrivacyStatusMsg('正在同步隐私设置并核验本机照片...');
 
     try {
-      // Pre-flight read check BEFORE mutating server: if IndexedDB itself is blocked/broken when a purge might be needed, abort cleanly with zero side effects.
-      let preflightStored: Awaited<ReturnType<typeof getLocalAvatar>> = null;
-      try {
-        preflightStored = await getLocalAvatar(initialSnapshot.userId);
-      } catch {
-        if (nextMode === 'L1_PRESET' || nextMode === 'L2_BLUR_FACE') {
-          setPrivacyErrorMsg(
-            '本机隐私数据库暂时被其他标签页阻塞无法核验旧照片，已中止切换隐私档位，请关闭其他标签页后重试',
-          );
-          setPrivacyStatusMsg(null);
-          return;
-        }
-      }
-
-      const patchBody: Record<string, unknown> = {
-        privacyMode: nextMode,
-      };
-      if (hasExplicitPresetChange) {
-        patchBody.presetAvatarId = explicitPresetId; // string ID to lock, or null to restore auto-follow
-      }
-
-      const response = await fetch('/api/profile', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(patchBody),
+      const outcome = await executePrivacyTierTransition({
+        userId: initialSnapshot.userId,
+        prevMode,
+        nextMode,
+        prevManualPresetId: prevManualPreset,
+        explicitPresetId,
       });
-      const data = (await response.json().catch(() => ({}))) as {
-        message?: string;
-        privacyMode?: PrivacyMode;
-        presetAvatarId?: string | null;
-        presetAvatarLocked?: boolean;
-        presetPersisted?: boolean;
-      };
 
-      if (unmountedRef.current) return;
+      currentPrivacyModeRef.current = outcome.privacyMode;
+      if (unmountedRef.current) {
+        return;
+      }
 
-      if (!response.ok || !data.privacyMode) {
-        setPrivacyErrorMsg(data.message ?? '隐私设置同步失败，未修改任何本机照片');
+      setPrivacyMode(outcome.privacyMode);
+
+      if (!outcome.ok) {
+        setPrivacyErrorMsg(outcome.errorMessage);
         setPrivacyStatusMsg(null);
         return;
       }
 
-      // Server has now committed `data.privacyMode`. Wrap all post-commit local checks & purges so any failure attempts a verified server rollback!
-      let purgedIncompatiblePhoto = false;
-      try {
-        const realStored = (await getLocalAvatar(initialSnapshot.userId)) ?? preflightStored;
-        const mustPurgeLocal = Boolean(
-          realStored &&
-            (nextMode === 'L1_PRESET' ||
-              (nextMode === 'L2_BLUR_FACE' &&
-                (realStored.mode === 'L3_FULL_LOCAL' || !realStored.maskStrategy))),
-        );
-
-        if (mustPurgeLocal) {
-          mediaOpSeqRef.current += 1;
-          await deleteLocalAvatar(initialSnapshot.userId);
-          const verifyGone = await getLocalAvatar(initialSnapshot.userId);
-          if (verifyGone !== null) {
-            throw new Error('本机旧照片记录仍未释放');
-          }
-          clearAvatarPreviewState();
-          purgedIncompatiblePhoto = true;
-        }
-      } catch {
-        let rollbackSucceeded = false;
-        try {
-          const rbRes = await fetch('/api/profile', {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              privacyMode: prevMode,
-              presetAvatarId: prevManualPreset,
-            }),
-          });
-          rollbackSucceeded = rbRes.ok;
-        } catch {
-          rollbackSucceeded = false;
-        }
-
-        if (!unmountedRef.current) {
-          if (rollbackSucceeded) {
-            setPrivacyErrorMsg(
-              '本机旧照片被占用无法安全清除，已中止切换并成功回滚至原隐私档位，请关闭其他标签页后重试',
-            );
-          } else {
-            // Align UI state honestly with server's committed mode while surfacing explicit manual remediation warning.
-            currentPrivacyModeRef.current = data.privacyMode;
-            setPrivacyMode(data.privacyMode);
-            setPrivacyErrorMsg(
-              '服务端隐私档位已变更，但本机旧照片清理与自动回滚均未成功，请关闭其他标签页后点击「清除本机缓存照片」或刷新页面对齐',
-            );
-          }
-          setPrivacyStatusMsg(null);
-        }
-        return;
+      if (outcome.purgedIncompatiblePhoto) {
+        clearAvatarPreviewState();
       }
 
-      currentPrivacyModeRef.current = data.privacyMode;
-      setPrivacyMode(data.privacyMode);
-
       if (hasExplicitPresetChange) {
-        if (data.presetPersisted) {
-          setManualPresetAvatarId(data.presetAvatarLocked ? (data.presetAvatarId ?? null) : null);
+        if (outcome.presetPersisted) {
+          setManualPresetAvatarId(
+            outcome.presetAvatarLocked ? (outcome.presetAvatarId ?? null) : null,
+          );
         } else {
           setManualPresetAvatarId(explicitPresetId ?? null);
         }
       }
 
       let statusNote = '隐私设置已保存生效';
-      if (purgedIncompatiblePhoto) {
+      if (outcome.purgedIncompatiblePhoto) {
         statusNote +=
           nextMode === 'L1_PRESET'
             ? '（已核验清空本机旧照片，保持 L1 零照片状态）'
             : '（已核验清除旧的 L3 未遮脸照片，请重新选图生成 L2 本地遮脸照）';
-      } else if (hasExplicitPresetChange && !data.presetPersisted) {
+      } else if (hasExplicitPresetChange && !outcome.presetPersisted) {
         statusNote = '隐私档位已生效；素体偏好将在下方填写身高体重并保存建档时一并写入档案';
-      } else if (hasExplicitPresetChange && explicitPresetId === null && data.presetPersisted) {
+      } else if (hasExplicitPresetChange && explicitPresetId === null && outcome.presetPersisted) {
         statusNote = '已恢复按身材参数自动匹配推荐素体';
       }
 
       setPrivacyStatusMsg(statusNote);
       router.refresh();
-    } catch {
-      if (!unmountedRef.current) {
-        setPrivacyErrorMsg('网络异常，隐私设置未变更');
-        setPrivacyStatusMsg(null);
-      }
     } finally {
       privacySyncingRef.current = false;
       if (!unmountedRef.current) {
         setPrivacySyncing(false);
       }
     }
+  }
+
+  async function buildStagedL2Preview(
+    rawBlob: Blob,
+    targetRatio: number,
+    targetOverlayTopBand: boolean,
+    isSliderAdjustment = false,
+  ) {
+    const opSeq = ++mediaOpSeqRef.current;
+    if (isSliderAdjustment) {
+      setPreviewRecomputing(true);
+    } else {
+      setAvatarProcessing(true);
+    }
+    setPrivacyErrorMsg(null);
+    if (!isSliderAdjustment) {
+      setPrivacyStatusMsg(null);
+    }
+
+    try {
+      const processed = await processLocalAvatarImage(rawBlob, {
+        mode: 'L2_BLUR_FACE',
+        maxDimension: 1280,
+        headMaskRatio: targetRatio,
+        overlayTopBand: targetOverlayTopBand,
+      });
+
+      if (unmountedRef.current || destroyingRef.current || opSeq !== mediaOpSeqRef.current) {
+        return;
+      }
+
+      if (stagedL2UrlRef.current) {
+        URL.revokeObjectURL(stagedL2UrlRef.current);
+      }
+      const previewUrl = URL.createObjectURL(processed.blob);
+      stagedL2UrlRef.current = previewUrl;
+      const sizeKb = Math.max(1, Math.round(processed.blob.size / 1024));
+      const draftMeta: LocalAvatarUiMeta = {
+        mode: 'L2_BLUR_FACE',
+        width: processed.width,
+        height: processed.height,
+        sizeKb,
+        headMaskRatio: targetRatio,
+        overlayTopBand: targetOverlayTopBand,
+        maskStrategy: processed.maskStrategy,
+        detectedFaceCount: processed.detectedFaceCount,
+        updatedAt: new Date().toISOString(),
+      };
+      setStagedL2Draft({
+        blob: processed.blob,
+        previewUrl,
+        meta: draftMeta,
+      });
+      setPrivacyStatusMsg(
+        '已在内存生成遮脸效果预览（尚未写入本机存储）——可拖动滑块实时调整范围，确认完全遮住面部后点击「确认遮挡效果并存入本机」',
+      );
+    } catch (err) {
+      if (unmountedRef.current) return;
+      releaseStagedL2DraftMemory();
+      setStagedL2Draft(null);
+      setPrivacyErrorMsg(err instanceof Error ? err.message : '本地处理全身照失败');
+    } finally {
+      if (!unmountedRef.current && opSeq === mediaOpSeqRef.current) {
+        setPreviewRecomputing(false);
+        setAvatarProcessing(false);
+      } else if (!unmountedRef.current && !isSliderAdjustment) {
+        setAvatarProcessing(false);
+      }
+    }
+  }
+
+  function scheduleStagedL2PreviewRecompute(nextRatio: number, nextOverlayTopBand: boolean) {
+    const rawFile = stagedL2RawFileRef.current;
+    if (!rawFile) return;
+    clearPreviewDebounceTimer();
+    setPreviewRecomputing(true);
+    previewDebounceTimerRef.current = setTimeout(() => {
+      previewDebounceTimerRef.current = null;
+      if (stagedL2RawFileRef.current && !unmountedRef.current && !destroyingRef.current) {
+        void buildStagedL2Preview(
+          stagedL2RawFileRef.current,
+          nextRatio,
+          nextOverlayTopBand,
+          true,
+        );
+      }
+    }, 90);
+  }
+
+  async function handleConfirmSaveStagedL2Avatar() {
+    if (
+      !stagedL2Draft ||
+      destroyingRef.current ||
+      privacySyncingRef.current ||
+      avatarProcessing ||
+      currentPrivacyModeRef.current !== 'L2_BLUR_FACE'
+    ) {
+      return;
+    }
+
+    const draftToSave = stagedL2Draft;
+    const opSeq = ++mediaOpSeqRef.current;
+    setAvatarProcessing(true);
+    setPrivacyErrorMsg(null);
+
+    try {
+      const saved = await saveLocalAvatar(initialSnapshot.userId, {
+        mode: 'L2_BLUR_FACE',
+        blob: draftToSave.blob,
+        width: draftToSave.meta.width,
+        height: draftToSave.meta.height,
+        headMaskRatio: draftToSave.meta.headMaskRatio,
+        overlayTopBand: draftToSave.meta.overlayTopBand,
+        maskStrategy: draftToSave.meta.maskStrategy,
+        detectedFaceCount: draftToSave.meta.detectedFaceCount,
+      });
+
+      // Immediately destroy raw source file in memory upon commit!
+      releaseStagedL2DraftMemory();
+      if (unmountedRef.current || destroyingRef.current || opSeq !== mediaOpSeqRef.current) {
+        return;
+      }
+
+      setStagedL2Draft(null);
+      if (avatarUrlRef.current) {
+        URL.revokeObjectURL(avatarUrlRef.current);
+      }
+      const nextUrl = URL.createObjectURL(saved.blob);
+      avatarUrlRef.current = nextUrl;
+      const sizeKb = Math.max(1, Math.round(saved.blob.size / 1024));
+      const nextMeta: LocalAvatarUiMeta = {
+        mode: saved.mode,
+        width: saved.width,
+        height: saved.height,
+        sizeKb,
+        headMaskRatio: saved.headMaskRatio,
+        overlayTopBand: saved.overlayTopBand,
+        maskStrategy: saved.maskStrategy,
+        detectedFaceCount: saved.detectedFaceCount,
+        updatedAt: saved.updatedAt,
+      };
+      localAvatarMetaRef.current = nextMeta;
+      setLocalAvatarPreviewUrl(nextUrl);
+      setLocalAvatarMeta(nextMeta);
+
+      const ratioPct = Math.round((saved.headMaskRatio ?? 0.24) * 100);
+      let maskDetail = `已对顶部 ${ratioPct}% 全宽区域执行物理像素擦除`;
+      if (saved.maskStrategy === 'face-detector+top-band') {
+        maskDetail = `已物理擦除 ${saved.detectedFaceCount ?? 1} 处检测面部并叠加顶部 ${ratioPct}% 全宽安全遮罩`;
+      } else if (saved.maskStrategy === 'face-detector') {
+        maskDetail = `已自动检测并物理擦除 ${saved.detectedFaceCount ?? 1} 处面部像素`;
+      }
+      setPrivacyStatusMsg(`${maskDetail}，已存入本机 IndexedDB（${sizeKb} KB，内存原图已销毁，0 字节上传云端）`);
+    } catch (err) {
+      if (!unmountedRef.current) {
+        setPrivacyErrorMsg(err instanceof Error ? err.message : '保存本地遮脸照失败');
+      }
+    } finally {
+      if (!unmountedRef.current) {
+        setAvatarProcessing(false);
+      }
+    }
+  }
+
+  function handleDiscardStagedL2Avatar() {
+    if (avatarProcessing) return;
+    mediaOpSeqRef.current += 1;
+    releaseStagedL2DraftMemory();
+    setPreviewRecomputing(false);
+    setStagedL2Draft(null);
+    setPrivacyStatusMsg('已放弃本次选图，内存中的临时原图已释放');
   }
 
   async function handleAvatarFileChange(event: React.ChangeEvent<HTMLInputElement>) {
@@ -587,18 +735,23 @@ export function ProfileMemoryClient({ initialSnapshot }: ProfileMemoryClientProp
 
     const lockedMode: 'L2_BLUR_FACE' | 'L3_FULL_LOCAL' =
       currentPrivacyModeRef.current === 'L3_FULL_LOCAL' ? 'L3_FULL_LOCAL' : 'L2_BLUR_FACE';
-    const lockedRatio = headMaskRatio;
-    const opSeq = ++mediaOpSeqRef.current;
 
+    if (lockedMode === 'L2_BLUR_FACE') {
+      // Stage in memory first so the user can inspect the masked preview and adjust headMaskRatio / overlayTopBand BEFORE persisting!
+      stagedL2RawFileRef.current = file;
+      await buildStagedL2Preview(file, headMaskRatio, overlayTopBand);
+      return;
+    }
+
+    const opSeq = ++mediaOpSeqRef.current;
     setAvatarProcessing(true);
     setPrivacyErrorMsg(null);
     setPrivacyStatusMsg(null);
 
     try {
       const processed = await processLocalAvatarImage(file, {
-        mode: lockedMode,
+        mode: 'L3_FULL_LOCAL',
         maxDimension: 1280,
-        headMaskRatio: lockedRatio,
       });
 
       if (unmountedRef.current || destroyingRef.current || opSeq !== mediaOpSeqRef.current) {
@@ -606,11 +759,10 @@ export function ProfileMemoryClient({ initialSnapshot }: ProfileMemoryClientProp
       }
 
       const saved = await saveLocalAvatar(initialSnapshot.userId, {
-        mode: lockedMode,
+        mode: 'L3_FULL_LOCAL',
         blob: processed.blob,
         width: processed.width,
         height: processed.height,
-        headMaskRatio: lockedMode === 'L2_BLUR_FACE' ? lockedRatio : undefined,
         maskStrategy: processed.maskStrategy,
         detectedFaceCount: processed.detectedFaceCount,
       });
@@ -625,27 +777,19 @@ export function ProfileMemoryClient({ initialSnapshot }: ProfileMemoryClientProp
       const nextUrl = URL.createObjectURL(saved.blob);
       avatarUrlRef.current = nextUrl;
       const sizeKb = Math.max(1, Math.round(saved.blob.size / 1024));
-      setLocalAvatarPreviewUrl(nextUrl);
-      setLocalAvatarMeta({
+      const nextMeta: LocalAvatarUiMeta = {
         mode: saved.mode,
         width: saved.width,
         height: saved.height,
         sizeKb,
-        headMaskRatio: saved.headMaskRatio,
         maskStrategy: saved.maskStrategy,
         detectedFaceCount: saved.detectedFaceCount,
         updatedAt: saved.updatedAt,
-      });
-
-      if (lockedMode === 'L2_BLUR_FACE') {
-        const maskDetail =
-          processed.maskStrategy === 'face-detector'
-            ? `已自动检测并物理擦除 ${processed.detectedFaceCount} 处面部像素`
-            : `已对顶部 ${Math.round(lockedRatio * 100)}% 全宽区域执行物理像素擦除（请确认预览图中面部已完全覆盖）`;
-        setPrivacyStatusMsg(`${maskDetail}，已存入本机 IndexedDB（${sizeKb} KB，0 字节上传云端）`);
-      } else {
-        setPrivacyStatusMsg(`已在浏览器本地压缩并存入本机 IndexedDB（${sizeKb} KB，0 字节上传云端）`);
-      }
+      };
+      localAvatarMetaRef.current = nextMeta;
+      setLocalAvatarPreviewUrl(nextUrl);
+      setLocalAvatarMeta(nextMeta);
+      setPrivacyStatusMsg(`已在浏览器本地压缩并存入本机 IndexedDB（${sizeKb} KB，0 字节上传云端）`);
     } catch (err) {
       if (unmountedRef.current) return;
       setPrivacyErrorMsg(err instanceof Error ? err.message : '本地处理全身照失败');
@@ -1024,71 +1168,80 @@ export function ProfileMemoryClient({ initialSnapshot }: ProfileMemoryClientProp
     mediaOpSeqRef.current += 1;
     setDestroying(true);
     setDestroyError(null);
-    markUserMediaDestroying(initialSnapshot.userId);
+    releaseStagedL2DraftMemory();
+    setStagedL2Draft(null);
 
-    try {
-      await purgeUserLocalMediaVerified(initialSnapshot.userId);
-      releaseAllPreviewObjectUrls();
-      setLocalAvatarPreviewUrl(null);
-      setLocalAvatarMeta(null);
-      setWardrobeThumbUrls({});
-      setPendingThumbBlob(null);
-      setPendingThumbPreview(null);
-    } catch (err) {
+    const outcome = await executeVerifiedAccountDestroy({
+      expectedUserId: initialSnapshot.userId,
+      confirmText: destroyConfirmInput.trim(),
+      onLocalPurged: () => {
+        releaseAllPreviewObjectUrls();
+        localAvatarMetaRef.current = null;
+        if (!unmountedRef.current) {
+          setLocalAvatarPreviewUrl(null);
+          setLocalAvatarMeta(null);
+          setWardrobeThumbUrls({});
+          setPendingThumbBlob(null);
+          setPendingThumbPreview(null);
+        }
+      },
+    });
+
+    if (!outcome.ok) {
       destroyingRef.current = false;
-      setDestroying(false);
-      unmarkUserMediaDestroying(initialSnapshot.userId);
-      setDestroyError(
-        err instanceof Error
-          ? `本机照片清理受阻：${err.message}（服务端账号尚未注销，可关闭其他标签页后安全重试）`
-          : '本机浏览器 IndexedDB 清理失败，服务端账号尚未注销，请重试',
-      );
+      if (!unmountedRef.current) {
+        setDestroying(false);
+        setDestroyError(outcome.errorMessage);
+        if (outcome.code === 'IDENTITY_MISMATCH' || outcome.code === 'SESSION_EXPIRED') {
+          router.refresh();
+        }
+      }
       return;
     }
 
-    try {
-      const response = await fetch('/api/auth/destroy', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ confirmText: destroyConfirmInput.trim() }),
-      });
-
-      const data = (await response.json().catch(() => ({}))) as { message?: string };
-      if (!response.ok) {
-        destroyingRef.current = false;
-        setDestroying(false);
-        unmarkUserMediaDestroying(initialSnapshot.userId);
-        setDestroyError(
-          `${data.message ?? '服务端销毁请求失败'}（本机浏览器照片已提前安全清空，请点击确认重试注销服务端账号）`,
-        );
-        return;
-      }
-
-      broadcastAccountLifecycle({
-        type: 'ACCOUNT_DESTROYED',
-        userId: initialSnapshot.userId,
-      });
-
-      const dialog = destroyDialogRef.current;
-      if (dialog?.open) {
-        dialog.returnValue = '';
-        dialog.close();
-      }
-      router.push('/auth?destroyed=1');
-      router.refresh();
-    } catch {
-      destroyingRef.current = false;
-      setDestroying(false);
-      unmarkUserMediaDestroying(initialSnapshot.userId);
-      setDestroyError('网络连接异常（本机浏览器照片已提前清空，请点击确认重试注销服务端账号）');
+    const dialog = destroyDialogRef.current;
+    if (dialog?.open) {
+      dialog.returnValue = '';
+      dialog.close();
     }
+    router.push('/auth?destroyed=1');
+    router.refresh();
   }
 
+  function renderL2MaskGuidanceText() {
+    if (stagedL2Draft) {
+      return (
+        <p className="text-[11px] font-medium text-emerald-800">
+          {previewRecomputing
+            ? `正在实时重算顶部 ${Math.round(headMaskRatio * 100)}% 遮挡预览...`
+            : `正在实时预览顶部 ${Math.round(headMaskRatio * 100)}% 遮挡效果；确认左侧预览图已完全覆盖面部后，请点击下方「确认遮挡效果并存入本机」。`}
+        </p>
+      );
+    }
+    if (ratioChangedSinceMask) {
+      return (
+        <p className="text-[11px] font-medium text-amber-800">
+          已调整遮罩设置（{Math.round(headMaskRatio * 100)}%），请重新选择原图预览新比例遮挡效果后保存（已存旧图已不可逆擦除面部像素）。
+        </p>
+      );
+    }
+    return (
+      <p className="text-[11px] text-zinc-500">
+        拖动滑块可扩大顶部全宽遮罩范围，同时保留所有已检测人脸框的遮挡。
+      </p>
+    );
+  }
+  const displayedPreviewUrl = stagedL2Draft?.previewUrl ?? localAvatarPreviewUrl;
+  const displayedAvatarMeta = stagedL2Draft?.meta ?? localAvatarMeta;
+
   const ratioChangedSinceMask =
+    !stagedL2Draft &&
     privacyMode === 'L2_BLUR_FACE' &&
     localAvatarMeta?.mode === 'L2_BLUR_FACE' &&
-    localAvatarMeta.headMaskRatio !== undefined &&
-    Math.abs(localAvatarMeta.headMaskRatio - headMaskRatio) >= 0.005;
+    ((localAvatarMeta.headMaskRatio !== undefined &&
+      Math.abs(localAvatarMeta.headMaskRatio - headMaskRatio) >= 0.005) ||
+      (localAvatarMeta.overlayTopBand !== undefined &&
+        localAvatarMeta.overlayTopBand !== overlayTopBand));
 
   return (
     <div className="space-y-8">
@@ -1294,20 +1447,26 @@ export function ProfileMemoryClient({ initialSnapshot }: ProfileMemoryClientProp
           ) : (
             <div className="grid gap-6 lg:grid-cols-12 lg:items-center">
               <div className="flex flex-col items-center justify-center rounded-2xl border border-zinc-200 bg-white p-4 lg:col-span-4">
-                {localAvatarPreviewUrl ? (
+                {displayedPreviewUrl ? (
                   <>
+                    {stagedL2Draft ? (
+                      <span className="mb-2 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-950">
+                        保存前最终效果预览（待确认）
+                      </span>
+                    ) : null}
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
-                      src={localAvatarPreviewUrl}
+                      src={displayedPreviewUrl}
                       alt="仅存本机浏览器的全身基准照预览"
                       className="max-h-72 w-auto rounded-xl border border-zinc-200 object-contain"
                     />
-                    {localAvatarMeta ? (
+                    {displayedAvatarMeta ? (
                       <div className="mt-2 text-center text-[11px] text-zinc-600">
                         <span className="font-semibold text-emerald-800">
-                          {formatAvatarPrivacyBadge(localAvatarMeta)}
+                          {formatAvatarPrivacyBadge(displayedAvatarMeta)}
                         </span>{' '}
-                        · {localAvatarMeta.width}×{localAvatarMeta.height} · {localAvatarMeta.sizeKb} KB
+                        · {displayedAvatarMeta.width}×{displayedAvatarMeta.height} ·{' '}
+                        {displayedAvatarMeta.sizeKb} KB
                       </div>
                     ) : null}
                   </>
@@ -1325,60 +1484,97 @@ export function ProfileMemoryClient({ initialSnapshot }: ProfileMemoryClientProp
                 <div className="space-y-1">
                   <h3 className="text-sm font-bold text-zinc-900">
                     {privacyMode === 'L2_BLUR_FACE'
-                      ? 'L2 本地自动遮脸处理台（多人脸检测 + 顶部 100% 全宽物理像素擦除）'
+                      ? 'L2 本地自动遮脸处理台（人脸检测 + 可叠加顶部 100% 全宽物理遮罩）'
                       : 'L3 本机 IndexedDB 原图隔离保险箱'}
                   </h3>
                   <p className="text-xs leading-relaxed text-zinc-600">
                     {privacyMode === 'L2_BLUR_FACE'
-                      ? '照片选入后在浏览器本地直接擦除全部检出人脸（若浏览器无原生检测器则对顶部 100% 全宽带执行不可逆磨砂擦除），请肉眼核对左侧预览确保面部已完全被遮挡。'
+                      ? '选入照片后先在内存显示不可逆遮脸的最终效果预览：即使检测出人脸，默认也会叠加顶部全宽手动遮罩以防漏检；拖动滑块即可实时扩大覆盖范围，核对无误后再确认写入本机 IndexedDB。'
                       : '照片选入后在本地自动等比压缩并写入当前账号隔离的 fitcheck-local-media 存储区，绝不上传服务端数据库。'}
                   </p>
                 </div>
 
                 {privacyMode === 'L2_BLUR_FACE' ? (
-                  <div className="rounded-xl border border-zinc-200 bg-white p-3.5">
-                    <label
-                      htmlFor={`${uid}-mask-ratio`}
-                      className="block text-xs font-semibold text-zinc-800"
-                    >
-                      顶部全宽遮挡高度比例：{Math.round(headMaskRatio * 100)}%（全身照推荐 22%~28%，半身/留白多可调至 35%~48%）
-                    </label>
+                  <div className="space-y-2.5 rounded-xl border border-zinc-200 bg-white p-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label
+                        htmlFor={`${uid}-mask-ratio`}
+                        className="block text-xs font-semibold text-zinc-800"
+                      >
+                        顶部全宽遮挡高度比例：{Math.round(headMaskRatio * 100)}%（全身照推荐 22%~28%，半身/偏下可调至 35%~52%）
+                      </label>
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-zinc-700">
+                        <input
+                          type="checkbox"
+                          checked={overlayTopBand}
+                          disabled={isSliderDisabled}
+                          onChange={e => {
+                            const nextChecked = e.target.checked;
+                            setOverlayTopBand(nextChecked);
+                            scheduleStagedL2PreviewRecompute(headMaskRatio, nextChecked);
+                          }}
+                          className="h-3.5 w-3.5 accent-zinc-900"
+                        />
+                        <span>检出人脸时仍叠加顶部全宽遮罩（防漏检）</span>
+                      </label>
+                    </div>
                     <input
                       id={`${uid}-mask-ratio`}
                       name="headMaskRatio"
                       type="range"
                       min={0.16}
-                      max={0.48}
+                      max={0.52}
                       step={0.02}
-                      disabled={isProfileOrPrivacyBusy}
+                      disabled={isSliderDisabled}
                       value={headMaskRatio}
-                      onChange={e => setHeadMaskRatio(Number(e.target.value))}
-                      className="mt-2 w-full accent-zinc-900"
+                      onChange={e => {
+                        const nextRatio = Number(e.target.value);
+                        setHeadMaskRatio(nextRatio);
+                        if (!overlayTopBand) {
+                          setOverlayTopBand(true);
+                        }
+                        scheduleStagedL2PreviewRecompute(nextRatio, true);
+                      }}
+                      className="w-full accent-zinc-900"
                     />
-                    {ratioChangedSinceMask ? (
-                      <p className="mt-1 text-[11px] font-medium text-amber-800">
-                        已调整目标遮罩高度至 {Math.round(headMaskRatio * 100)}%，请重新点击下方按钮选择原图以按新比例生成遮脸照（旧遮脸图已抹除原脸，不可逆向重裁）。
-                      </p>
-                    ) : (
-                      <p className="mt-1 text-[11px] text-zinc-500">
-                        若预览图中面部位置偏低未被完全覆盖，请拉高滑块比例后重新选择照片或立即点击清除。
-                      </p>
-                    )}
+                    {renderL2MaskGuidanceText()}
                   </div>
                 ) : null}
 
                 <div className="flex flex-wrap items-center gap-3">
+                  {stagedL2Draft ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={isProfileOrPrivacyBusy}
+                        onClick={() => void handleConfirmSaveStagedL2Avatar()}
+                        className="rounded-xl bg-emerald-700 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-emerald-800 disabled:opacity-50"
+                      >
+                        {avatarProcessing ? '正在写入本机...' : '确认遮挡效果并存入本机'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isProfileOrPrivacyBusy}
+                        onClick={handleDiscardStagedL2Avatar}
+                        className="rounded-xl border border-zinc-300 bg-white px-3.5 py-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-50"
+                      >
+                        放弃本次选图
+                      </button>
+                    </>
+                  ) : null}
+
                   <label
                     htmlFor={`${uid}-avatar-upload`}
-                    className={`rounded-xl bg-zinc-900 px-4 py-2.5 text-xs font-semibold text-white transition ${
-                      isProfileOrPrivacyBusy
-                        ? 'cursor-not-allowed opacity-50'
-                        : 'cursor-pointer hover:bg-zinc-800'
-                    }`}
+                    className={`rounded-xl px-4 py-2.5 text-xs font-semibold transition ${
+                      stagedL2Draft
+                        ? 'border border-zinc-300 bg-white text-zinc-800 hover:bg-zinc-50'
+                        : 'bg-zinc-900 text-white hover:bg-zinc-800'
+                    } ${isProfileOrPrivacyBusy ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'}`}
                   >
                     {(() => {
                       if (avatarProcessing) return '本地隐私处理中...';
-                      if (privacyMode === 'L2_BLUR_FACE') return '选择全身照并在本地自动遮脸';
+                      if (stagedL2Draft) return '换一张全身照预览';
+                      if (privacyMode === 'L2_BLUR_FACE') return '选择全身照并在本地预览遮脸';
                       return '选择全身照存入本机浏览器';
                     })()}
                   </label>
@@ -1392,7 +1588,7 @@ export function ProfileMemoryClient({ initialSnapshot }: ProfileMemoryClientProp
                     className="sr-only"
                   />
 
-                  {localAvatarPreviewUrl ? (
+                  {localAvatarPreviewUrl && !stagedL2Draft ? (
                     <button
                       type="button"
                       disabled={isProfileOrPrivacyBusy}

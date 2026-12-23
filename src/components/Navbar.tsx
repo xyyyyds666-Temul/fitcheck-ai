@@ -2,8 +2,10 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { performVerifiedLogout } from '@/lib/analyze-shared';
 import type { PublicUser } from '@/lib/auth';
+import { reconcileLocalAvatarWithPrivacyMode } from '@/lib/idb-media';
 
 interface NavbarProps {
   user: PublicUser | null;
@@ -12,16 +14,39 @@ interface NavbarProps {
 export function Navbar({ user }: NavbarProps) {
   const router = useRouter();
   const [loggingOut, setLoggingOut] = useState(false);
+  const [logoutError, setLogoutError] = useState<string | null>(null);
+
+  const userId = user?.id ?? null;
+  const userPrivacyMode = user?.privacyMode ?? null;
+
+  // Global cross-page recovery: if a privacy-tier downgrade (`L3 -> L1` or `L3 -> L2`) was interrupted
+  // by tab close, refresh, or navigation to `/` before local cleanup finished, reconcile automatically on any page load.
+  useEffect(() => {
+    if (!userId || !userPrivacyMode) return;
+    void reconcileLocalAvatarWithPrivacyMode(userId, userPrivacyMode).catch(() => {
+      // Non-fatal here; `/profile` surfaces manual remediation controls if IndexedDB is locked by another tab.
+    });
+  }, [userId, userPrivacyMode]);
+
+  let logoutButtonLabel = '退出';
+  if (loggingOut) {
+    logoutButtonLabel = '退出中...';
+  } else if (logoutError) {
+    logoutButtonLabel = '重试退出';
+  }
 
   async function handleLogout() {
     if (loggingOut) return;
     setLoggingOut(true);
+    setLogoutError(null);
     try {
-      await fetch('/api/auth/logout', { method: 'POST' });
+      const outcome = await performVerifiedLogout();
+      if (!outcome.ok) {
+        setLogoutError(outcome.errorMessage ?? '退出登录失败，请点击重试');
+        return;
+      }
       router.push('/auth');
       router.refresh();
-    } catch {
-      router.push('/auth');
     } finally {
       setLoggingOut(false);
     }
@@ -75,7 +100,7 @@ export function Navbar({ user }: NavbarProps) {
                 disabled={loggingOut}
                 className="rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 transition hover:border-zinc-400 hover:bg-zinc-50 disabled:opacity-50"
               >
-                {loggingOut ? '退出中...' : '退出'}
+                {logoutButtonLabel}
               </button>
             </>
           ) : (
@@ -88,6 +113,14 @@ export function Navbar({ user }: NavbarProps) {
           )}
         </div>
       </div>
+      {user && logoutError ? (
+        <div
+          role="alert"
+          className="border-t border-red-200 bg-red-50 px-4 py-2 text-center text-xs font-medium text-red-800"
+        >
+          {logoutError}
+        </div>
+      ) : null}
     </header>
   );
 }

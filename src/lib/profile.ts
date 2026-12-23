@@ -1,5 +1,5 @@
 import type { BodyProfile, PrismaClient, WardrobeItem } from '@prisma/client';
-import { prisma } from './db';
+import { getPrismaClient } from './db';
 import {
   DEFAULT_PRESET_AVATAR_ID,
   isValidPresetAvatarId,
@@ -297,7 +297,7 @@ export function serializeWardrobeItem(item: WardrobeItem): SerializedWardrobeIte
 
 export async function getMemorySnapshot(
   userId: string,
-  db: PrismaClient = prisma,
+  db: PrismaClient = getPrismaClient(),
 ): Promise<UserMemorySnapshot> {
   const user = await db.user.findUnique({
     where: { id: userId },
@@ -360,7 +360,7 @@ const UPSERT_PROFILE_ALLOWED_KEYS = [
 export async function upsertBodyProfileAndPrivacy(
   userId: string,
   input: UpsertBodyProfileInput,
-  db: PrismaClient = prisma,
+  db: PrismaClient = getPrismaClient(),
 ): Promise<UserMemorySnapshot> {
   assertAllowedTopLevelKeys(input as Record<string, unknown>, UPSERT_PROFILE_ALLOWED_KEYS);
   assertNoRawImagePayload(input);
@@ -489,7 +489,7 @@ const UPDATE_PRIVACY_ALLOWED_KEYS = ['privacyMode', 'presetAvatarId'] as const;
 export async function updatePrivacySettings(
   userId: string,
   input: { privacyMode?: unknown; presetAvatarId?: unknown },
-  db: PrismaClient = prisma,
+  db: PrismaClient = getPrismaClient(),
 ): Promise<{
   privacyMode: PrivacyMode;
   presetAvatarId: string | null;
@@ -624,7 +624,7 @@ const CREATE_WARDROBE_ALLOWED_KEYS = [
 export async function addWardrobeItem(
   userId: string,
   input: CreateWardrobeItemInput,
-  db: PrismaClient = prisma,
+  db: PrismaClient = getPrismaClient(),
 ): Promise<SerializedWardrobeItem> {
   assertAllowedTopLevelKeys(input as Record<string, unknown>, CREATE_WARDROBE_ALLOWED_KEYS);
   assertNoRawImagePayload(input);
@@ -681,7 +681,7 @@ export async function addWardrobeItem(
 
 export async function listWardrobeItems(
   userId: string,
-  db: PrismaClient = prisma,
+  db: PrismaClient = getPrismaClient(),
 ): Promise<SerializedWardrobeItem[]> {
   const items = await db.wardrobeItem.findMany({
     where: { userId },
@@ -693,7 +693,7 @@ export async function listWardrobeItems(
 export async function deleteWardrobeItem(
   userId: string,
   itemId: string,
-  db: PrismaClient = prisma,
+  db: PrismaClient = getPrismaClient(),
 ): Promise<void> {
   const cleanedId = (itemId ?? '').trim();
   if (!cleanedId || cleanedId.length > 64) {
@@ -712,11 +712,42 @@ export async function deleteWardrobeItem(
   }
 }
 
+export interface DestroyAccountOptions {
+  expectedUserId?: unknown;
+  requireExpectedUserId?: boolean;
+  db?: PrismaClient;
+}
+
+function isPrismaClientLike(val: unknown): val is PrismaClient {
+  return Boolean(val && typeof val === 'object' && '$transaction' in val);
+}
+
 export async function destroyUserAccountCompletely(
-  userId: string,
+  authenticatedUserId: string,
   confirmText: unknown,
-  db: PrismaClient = prisma,
+  dbOrOptions: PrismaClient | DestroyAccountOptions = getPrismaClient(),
 ): Promise<{ destroyedUserId: string }> {
+  if (!authenticatedUserId || typeof authenticatedUserId !== 'string') {
+    throw new ProfileValidationError('请先登录要销毁的账号', 401);
+  }
+
+  const opts: DestroyAccountOptions = isPrismaClientLike(dbOrOptions)
+    ? { db: dbOrOptions }
+    : dbOrOptions;
+  const db = opts.db ?? getPrismaClient();
+
+  if (opts.requireExpectedUserId || opts.expectedUserId !== undefined) {
+    if (typeof opts.expectedUserId !== 'string' || !opts.expectedUserId.trim()) {
+      throw new ProfileValidationError('缺少目标账号身份核验标识，请刷新页面重新确认', 400);
+    }
+    if (opts.expectedUserId.trim() !== authenticatedUserId) {
+      throw new ProfileValidationError(
+        '当前登录身份与确认销毁的目标账号不一致（可能已在其他标签页切换账号），已安全中止销毁',
+        409,
+      );
+    }
+  }
+
   if (typeof confirmText !== 'string' || confirmText.trim() !== DESTROY_CONFIRM_PHRASE) {
     throw new ProfileValidationError(
       `请输入大写确认口令 ${DESTROY_CONFIRM_PHRASE} 以确认彻底销毁账号与全部记忆`,
@@ -724,18 +755,21 @@ export async function destroyUserAccountCompletely(
     );
   }
 
-  await db.$transaction(async tx => {
-    await tx.session.deleteMany({ where: { userId } });
-    await tx.tryOnLook.deleteMany({ where: { userId } });
-    await tx.garmentAnalysis.deleteMany({ where: { userId } });
-    await tx.wardrobeItem.deleteMany({ where: { userId } });
-    await tx.bodyProfile.deleteMany({ where: { userId } });
+  // Deletion target is strictly derived ONLY from the authenticated session `authenticatedUserId`.
+  const targetUserId = authenticatedUserId;
 
-    const deletedUsers = await tx.user.deleteMany({ where: { id: userId } });
+  await db.$transaction(async tx => {
+    await tx.session.deleteMany({ where: { userId: targetUserId } });
+    await tx.tryOnLook.deleteMany({ where: { userId: targetUserId } });
+    await tx.garmentAnalysis.deleteMany({ where: { userId: targetUserId } });
+    await tx.wardrobeItem.deleteMany({ where: { userId: targetUserId } });
+    await tx.bodyProfile.deleteMany({ where: { userId: targetUserId } });
+
+    const deletedUsers = await tx.user.deleteMany({ where: { id: targetUserId } });
     if (deletedUsers.count === 0) {
       throw new ProfileValidationError('账号不存在或已被销毁', 404);
     }
   });
 
-  return { destroyedUserId: userId };
+  return { destroyedUserId: targetUserId };
 }

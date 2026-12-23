@@ -13,13 +13,19 @@ export interface QuotaSummary {
   dailyLiveTryOnCap: number;
 }
 
-function normalizeVlmProvider(raw: string | undefined): VlmProviderKind {
-  if (raw === 'zhipu' || raw === 'dashscope') return raw;
+export function parseVlmProviderEnv(raw?: string | null): VlmProviderKind {
+  const candidate = (raw ?? process.env.VLM_PROVIDER ?? 'mock').trim().toLowerCase();
+  if (candidate === 'zhipu' || candidate === 'dashscope') {
+    return candidate;
+  }
   return 'mock';
 }
 
-function normalizeTryOnProvider(raw: string | undefined): TryOnProviderKind {
-  if (raw === 'dashscope' || raw === 'volcengine') return raw;
+export function parseTryOnProviderEnv(raw?: string | null): TryOnProviderKind {
+  const candidate = (raw ?? process.env.TRYON_PROVIDER ?? 'mock').trim().toLowerCase();
+  if (candidate === 'dashscope' || candidate === 'volcengine') {
+    return candidate;
+  }
   return 'mock';
 }
 
@@ -41,8 +47,8 @@ export function buildQuotaSummary(user: PublicUser): QuotaSummary {
     freeTryOnCreditsRemaining: Math.max(0, user.freeTryOnCredits),
     freeAnalysisUnlimited: true,
     byokSupported: true,
-    vlmProvider: normalizeVlmProvider(process.env.VLM_PROVIDER),
-    tryOnProvider: normalizeTryOnProvider(process.env.TRYON_PROVIDER),
+    vlmProvider: parseVlmProviderEnv(process.env.VLM_PROVIDER),
+    tryOnProvider: parseTryOnProviderEnv(process.env.TRYON_PROVIDER),
     dailyLiveTryOnCap: getDailyLiveTryOnCap(),
   };
 }

@@ -1,14 +1,21 @@
 import { createHash } from 'node:crypto';
 import { assertSafeSourceDimensions, sniffImageHeaderDimensions } from '../image-privacy';
 import { WARDROBE_CATEGORIES, type WardrobeCategory } from '../profile-shared';
-import type { VlmProviderKind } from '../quota';
+import { type VlmProviderKind, parseVlmProviderEnv } from '../quota';
 
 export type AllowedVlmImageMime = 'image/jpeg' | 'image/png' | 'image/webp';
 
 export type GarmentSilhouette = 'slim' | 'regular' | 'loose' | 'oversized';
 export type GarmentLengthClass = 'cropped' | 'regular' | 'mid_long' | 'long';
 export type GarmentWaistline = 'high' | 'mid' | 'low' | 'natural';
-export type SizeChartSource = 'ocr_from_chart' | 'inferred_no_chart';
+export type SizeChartSource =
+  | 'ocr_from_chart'
+  | 'mock_from_chart'
+  | 'chart_uploaded_unrecognized'
+  | 'inferred_no_chart';
+
+export const VLM_SPECS_PARSER_VERSION = 2;
+export const MOCK_VLM_MODEL_ID = 'fitcheck-mock-vlm-v2';
 
 export interface FabricCompositionItem {
   material: string;
@@ -50,6 +57,7 @@ export interface ParsedGarmentSpecs {
   analyzerMeta: {
     provider: VlmProviderKind;
     model: string;
+    parserVersion?: number;
     analyzedAt: string;
     usedByok?: boolean;
   };
@@ -262,11 +270,17 @@ export function parseAndValidateImageDataUrl(
 }
 
 export function resolveConfiguredVlmProvider(override?: string | null): VlmProviderKind {
-  const candidate = (override ?? process.env.VLM_PROVIDER ?? 'mock').trim().toLowerCase();
-  if (candidate === 'zhipu' || candidate === 'dashscope') {
-    return candidate;
+  return parseVlmProviderEnv(override);
+}
+
+export function resolveConfiguredVlmModel(provider: VlmProviderKind): string {
+  if (provider === 'mock') {
+    return MOCK_VLM_MODEL_ID;
   }
-  return 'mock';
+  if (provider === 'zhipu') {
+    return process.env.ZHIPU_VLM_MODEL?.trim() || 'glm-4v-flash';
+  }
+  return process.env.DASHSCOPE_VLM_MODEL?.trim() || 'qwen-vl-plus';
 }
 
 export function assertVlmApiKeyPresent(
@@ -419,18 +433,109 @@ function parseBoundedNumber(val: unknown, min: number, max: number): number | nu
   return Math.round(num * 10) / 10;
 }
 
-function normalizeCategory(raw: unknown): WardrobeCategory {
-  if (typeof raw === 'string') {
-    const lower = raw.trim().toLowerCase();
-    if (VALID_CATEGORIES.has(lower as WardrobeCategory)) {
-      return lower as WardrobeCategory;
-    }
-    if (/裤|半裙|短裙|半身裙|牛仔裤|西装裤|阔腿裤/.test(lower)) return 'bottom';
-    if (/外套|风衣|大衣|夹克|西装|羽绒|棉服|冲锋衣/.test(lower)) return 'outerwear';
-    if (/连衣裙|连体裤|套装|茶歇裙/.test(lower)) return 'dress';
-    if (/帽|包|鞋|耳环|项链|首饰|腰带|围巾|配饰/.test(lower)) return 'accessory';
+const PLACEHOLDER_TOKENS = new Set([
+  'null',
+  'undefined',
+  'none',
+  'n/a',
+  'na',
+  'unknown',
+  '无',
+  '未知',
+  '未识别',
+  '暂无',
+]);
+
+function isMeaningfulTextValue(val: unknown): boolean {
+  if (typeof val !== 'string') return false;
+  const cleaned = val.replace(/[\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return false;
+  return !PLACEHOLDER_TOKENS.has(cleaned.toLowerCase());
+}
+
+/**
+ * Recognizes garment category with compound-first matching order so full category names
+ * like `连体裤` (`dress`) are matched BEFORE generic single-character patterns like `裤` (`bottom`),
+ * and garment names like `连帽卫衣` or `包臀裙` are never misclassified as `accessory`.
+ */
+export function tryRecognizeCategory(raw: unknown): WardrobeCategory | null {
+  if (typeof raw !== 'string') return null;
+  const lower = raw.trim().toLowerCase();
+  if (!lower || PLACEHOLDER_TOKENS.has(lower)) return null;
+
+  if (VALID_CATEGORIES.has(lower as WardrobeCategory)) {
+    return lower as WardrobeCategory;
   }
-  return 'top';
+
+  // 1. Full-body / one-piece garments first (must precede generic `裤` / `裙` / `衣`)
+  if (/连衣裙|连体裤|连身裤|连体衣|连体短裤|背带裙|茶歇裙|吊带裙|礼服裙|旗袍|套装/.test(lower)) {
+    return 'dress';
+  }
+
+  // 2. Bottoms (checked before outerwear so `西装裤` / `牛仔裤` / `羽绒裤` stay `bottom`, while `连体裤` already matched `dress`)
+  if (
+    /西装裤|牛仔裤|阔腿裤|直筒裤|休闲裤|运动裤|工装裤|羽绒裤|冲锋裤|短裤|长裤|九分裤|喇叭裤|卫裤|打底裤|裤|半身裙|半裙|短裙|百褶裙|包臀裙|a字裙|伞裙|长裙/.test(
+      lower,
+    )
+  ) {
+    return 'bottom';
+  }
+
+  // 3. Outerwear
+  if (
+    /外套|风衣|大衣|夹克|西装|西服|羽绒服|羽绒|棉服|棉衣|冲锋衣|皮衣|防晒衣|大廓形开衫外套|棒球服|牛仔衣/.test(
+      lower,
+    )
+  ) {
+    return 'outerwear';
+  }
+
+  // 4. Tops (checked before single-char accessory tokens so `连帽卫衣` / `包芯纱毛衣` stay `top`)
+  if (
+    /上衣|上装|t恤|tee|衬衫|衬衣|卫衣|毛衣|针织衫|针织开衫|开衫|背心|吊带|抹胸|打底衫|polo|雪纺衫|罩衫|短袖|长袖衫|马甲/.test(
+      lower,
+    )
+  ) {
+    return 'top';
+  }
+
+  // 5. Accessories
+  if (
+    /帽子|渔夫帽|棒球帽|鸭舌帽|贝雷帽|针织帽|手提包|单肩包|斜挎包|双肩包|托特包|背包|鞋子|运动鞋|皮鞋|靴|凉鞋|高跟鞋|乐福鞋|耳环|耳钉|项链|手链|手镯|戒指|胸针|首饰|腰带|皮带|围巾|丝巾|披肩|墨镜|眼镜|发箍|发夹|手表|袜|配饰|饰品/.test(
+      lower,
+    ) ||
+    /^(?:帽|包|鞋)$/.test(lower)
+  ) {
+    return 'accessory';
+  }
+
+  return null;
+}
+
+export function normalizeCategory(raw: unknown): WardrobeCategory {
+  return tryRecognizeCategory(raw) ?? 'top';
+}
+
+/**
+ * Validates that an upstream VLM JSON object carries genuine recognized garment attributes
+ * BEFORE `sanitizeParsedGarmentSpecs` fills fallback defaults, preventing `{}` or unrelated JSON
+ * from being saved and cached as `"百搭中性色时尚单品"`.
+ */
+export function assertMeaningfulUpstreamGarmentObject(raw: Record<string, unknown>): void {
+  const hasNameOrSub =
+    isMeaningfulTextValue(raw.garmentName) || isMeaningfulTextValue(raw.subCategory);
+  const recognizedCategory =
+    tryRecognizeCategory(raw.category) ??
+    tryRecognizeCategory(raw.subCategory) ??
+    tryRecognizeCategory(raw.garmentName);
+
+  if (!hasNameOrSub || recognizedCategory === null) {
+    throw new VlmAnalyzerError(
+      'UPSTREAM_EMPTY_SPECS',
+      '多模态模型未识别出有效的服装品类与款式信息，请确认上传的是清晰的商品截图后重试',
+      502,
+    );
+  }
 }
 
 function normalizeSilhouette(raw: unknown): GarmentSilhouette {
@@ -502,27 +607,105 @@ function sanitizeFabricComposition(raw: unknown): FabricCompositionItem[] {
     : [{ material: '常规混纺面料（视觉推断）', percentage: null }];
 }
 
-function sanitizeWeightRange(raw: unknown): [number, number] | null {
+type WeightUnitKind = 'kg' | 'jin';
+
+function detectExplicitWeightUnit(text: string): WeightUnitKind | null {
+  // Strip `公斤` before checking `斤` so `60-70公斤` is NEVER misclassified as `斤`!
+  const withoutGongjin = text.replace(/公斤/g, ' ');
+  const hasKg = /公斤|千克|kg/i.test(text);
+  const hasJin = /市?斤/.test(withoutGongjin);
+
+  if (hasKg && !hasJin) return 'kg';
+  if (hasJin && !hasKg) return 'jin';
+  if (hasKg) return 'kg';
+  return null;
+}
+
+function parseScalarWeightValueAndUnit(item: unknown): {
+  value: number;
+  unit: WeightUnitKind | null;
+} | null {
+  if (typeof item === 'number') {
+    return Number.isFinite(item) ? { value: item, unit: null } : null;
+  }
+  if (typeof item === 'string') {
+    const trimmed = item.trim();
+    const match = /-?\d+(?:\.\d+)?/.exec(trimmed);
+    if (!match) return null;
+    const value = Number(match[0]);
+    if (!Number.isFinite(value)) return null;
+    return {
+      value,
+      unit: detectExplicitWeightUnit(trimmed),
+    };
+  }
+  return null;
+}
+
+/**
+ * Normalizes weight range recommendations from strings or 2-element arrays into `[minKg, maxKg]`:
+ * - Recognizes `公斤`, `千克`, and `kg` BEFORE `斤` / `市斤` so `"60-70公斤"` -> `[60, 70]`.
+ * - Converts `斤` (`1 斤 = 0.5 kg`) uniformly across both string (`"120-140斤"`) and array (`["120斤","140斤"]` or `["120","140斤"]`) forms.
+ * - Pure numeric tuples stored in DB (`[60, 70]`) carry no `斤` unit and remain idempotent on re-read.
+ */
+export function parseWeightRangeToKg(raw: unknown): [number, number] | null {
   if (Array.isArray(raw) && raw.length >= 2) {
-    const a = parseBoundedNumber(raw[0], 25, 220);
-    const b = parseBoundedNumber(raw[1], 25, 220);
+    const first = parseScalarWeightValueAndUnit(raw[0]);
+    const second = parseScalarWeightValueAndUnit(raw[1]);
+    if (!first || !second) return null;
+
+    const sharedFallbackUnit: WeightUnitKind = first.unit ?? second.unit ?? 'kg';
+    const factorA = (first.unit ?? sharedFallbackUnit) === 'jin' ? 0.5 : 1;
+    const factorB = (second.unit ?? sharedFallbackUnit) === 'jin' ? 0.5 : 1;
+
+    const a = parseBoundedNumber(first.value * factorA, 25, 220);
+    const b = parseBoundedNumber(second.value * factorB, 25, 220);
     if (a !== null && b !== null) {
       return a <= b ? [a, b] : [b, a];
     }
+    return null;
   }
+
   if (typeof raw === 'string') {
-    const isJin = /斤/.test(raw);
-    const matches = raw.match(/\d+(?:\.\d+)?/g);
-    if (matches && matches.length >= 2) {
-      const factor = isJin ? 0.5 : 1;
-      const a = parseBoundedNumber(Number(matches[0]) * factor, 25, 220);
-      const b = parseBoundedNumber(Number(matches[1]) * factor, 25, 220);
+    const globalUnit = detectExplicitWeightUnit(raw) ?? 'kg';
+    // Match positive numbers together with any immediate trailing unit token
+    const tokenRe = /(\d+(?:\.\d+)?)\s*(公斤|千克|kg|市斤|斤)?/gi;
+    const parsedTokens: Array<{ value: number; unit: WeightUnitKind }> = [];
+    let m: RegExpExecArray | null = tokenRe.exec(raw);
+    while (m !== null && parsedTokens.length < 2) {
+      const prefixTrimmed = raw.slice(0, m.index).trimEnd();
+      // For the 1st number, any immediately preceding `-` is a minus sign (e.g. "体重: -50~60kg");
+      // for the 2nd number, a single `-` is a range separator ("60-70公斤"), whereas `--` or `~ -` is a negative 2nd bound.
+      if (parsedTokens.length === 0 && prefixTrimmed.endsWith('-')) {
+        return null;
+      }
+      if (parsedTokens.length === 1 && /[-~～至到]\s*-\s*$/.test(prefixTrimmed)) {
+        return null;
+      }
+      const val = Number(m[1]);
+      if (Number.isFinite(val)) {
+        const tokenUnit = m[2] ? (detectExplicitWeightUnit(m[2]) ?? globalUnit) : globalUnit;
+        parsedTokens.push({ value: val, unit: tokenUnit });
+      }
+      m = tokenRe.exec(raw);
+    }
+
+    if (parsedTokens.length >= 2) {
+      const factor0 = parsedTokens[0].unit === 'jin' ? 0.5 : 1;
+      const factor1 = parsedTokens[1].unit === 'jin' ? 0.5 : 1;
+      const a = parseBoundedNumber(parsedTokens[0].value * factor0, 25, 220);
+      const b = parseBoundedNumber(parsedTokens[1].value * factor1, 25, 220);
       if (a !== null && b !== null) {
         return a <= b ? [a, b] : [b, a];
       }
     }
   }
+
   return null;
+}
+
+function sanitizeWeightRange(raw: unknown): [number, number] | null {
+  return parseWeightRangeToKg(raw);
 }
 
 function sanitizeSizeChart(
@@ -598,18 +781,37 @@ function sanitizeSizeChart(
   return rows;
 }
 
+export function resolveSizeChartSource(options: {
+  provider: VlmProviderKind;
+  hasSizeChartImage: boolean;
+  extractedRowCount: number;
+}): SizeChartSource {
+  if (!options.hasSizeChartImage) {
+    return 'inferred_no_chart';
+  }
+  if (options.extractedRowCount <= 0) {
+    return 'chart_uploaded_unrecognized';
+  }
+  return options.provider === 'mock' ? 'mock_from_chart' : 'ocr_from_chart';
+}
+
 export function sanitizeParsedGarmentSpecs(
   raw: Record<string, unknown>,
   context: {
     hasSizeChartImage: boolean;
     provider: VlmProviderKind;
     model: string;
+    parserVersion?: number;
     clientHintColor?: string | null;
     allowHalfMeasurementInference?: boolean;
     usedByok?: boolean;
   },
 ): ParsedGarmentSpecs {
-  const category = normalizeCategory(raw.category);
+  const category =
+    tryRecognizeCategory(raw.category) ??
+    tryRecognizeCategory(raw.subCategory) ??
+    tryRecognizeCategory(raw.garmentName) ??
+    'top';
   const defaultColor = cleanText(context.clientHintColor, '百搭中性色', 24);
   const primaryColor = cleanText(raw.primaryColor, defaultColor, 24);
   const sizeChart = sanitizeSizeChart(
@@ -617,8 +819,22 @@ export function sanitizeParsedGarmentSpecs(
     category,
     context.allowHalfMeasurementInference ?? true,
   );
-  const sizeChartSource: SizeChartSource =
-    context.hasSizeChartImage && sizeChart.length > 0 ? 'ocr_from_chart' : 'inferred_no_chart';
+  const sizeChartSource = resolveSizeChartSource({
+    provider: context.provider,
+    hasSizeChartImage: context.hasSizeChartImage,
+    extractedRowCount: sizeChart.length,
+  });
+  const keepRows =
+    sizeChartSource === 'ocr_from_chart' || sizeChartSource === 'mock_from_chart';
+
+  let defaultFabricSummary = '基于商品款式截图视觉推断大致面料质感（未上传水洗标/尺码图）';
+  if (sizeChartSource === 'mock_from_chart') {
+    defaultFabricSummary = '【模拟模板】当前展示内置演示面料与平铺尺码模板（非真实 OCR 提取）';
+  } else if (sizeChartSource === 'chart_uploaded_unrecognized') {
+    defaultFabricSummary = '已上传尺码/面料附图但未识别出有效尺码行，当前基于款式图推断材质特征';
+  } else if (sizeChartSource === 'ocr_from_chart') {
+    defaultFabricSummary = '已结合款式与尺码面料图 OCR 提取材质特征';
+  }
 
   return {
     schemaVersion: 1,
@@ -633,22 +849,17 @@ export function sanitizeParsedGarmentSpecs(
     sleeveStyle: cleanNullableText(raw.sleeveStyle, 32),
     waistline: normalizeWaistline(raw.waistline),
     fabricComposition: sanitizeFabricComposition(raw.fabricComposition),
-    fabricFeelSummary: cleanText(
-      raw.fabricFeelSummary,
-      context.hasSizeChartImage
-        ? '已结合款式与尺码面料图提取材质特征'
-        : '基于商品款式截图视觉推断大致面料质感（未上传水洗标/尺码图）',
-      160,
-    ),
+    fabricFeelSummary: cleanText(raw.fabricFeelSummary, defaultFabricSummary, 160),
     craftHighlights: cleanStringArray(raw.craftHighlights, 8, 40),
     riskHintsFromVisual: cleanStringArray(raw.riskHintsFromVisual, 6, 60),
     hasSizeChartImage: context.hasSizeChartImage,
     sizeChartSource,
     sizeChartUnit: 'cm',
-    sizeChart: sizeChartSource === 'ocr_from_chart' ? sizeChart : [],
+    sizeChart: keepRows ? sizeChart : [],
     analyzerMeta: {
       provider: context.provider,
       model: context.model,
+      parserVersion: context.parserVersion ?? VLM_SPECS_PARSER_VERSION,
       analyzedAt: new Date().toISOString(),
       ...(context.usedByok ? { usedByok: true } : {}),
     },
@@ -1023,7 +1234,8 @@ function analyzeWithMockEngine(input: VlmAnalyzeInput): ParsedGarmentSpecs {
     {
       hasSizeChartImage: hasChart,
       provider: 'mock',
-      model: 'fitcheck-mock-vlm-v1',
+      model: resolveConfiguredVlmModel('mock'),
+      parserVersion: VLM_SPECS_PARSER_VERSION,
       clientHintColor: resolvedColor,
     },
   );
@@ -1122,9 +1334,7 @@ async function analyzeWithOpenAiCompatibleVlm(
 ): Promise<ParsedGarmentSpecs> {
   const isZhipu = provider === 'zhipu';
   const endpoint = isZhipu ? ZHIPU_CHAT_COMPLETIONS_URL : DASHSCOPE_COMPAT_CHAT_URL;
-  const model = isZhipu
-    ? process.env.ZHIPU_VLM_MODEL?.trim() || 'glm-4v-flash'
-    : process.env.DASHSCOPE_VLM_MODEL?.trim() || 'qwen-vl-plus';
+  const model = resolveConfiguredVlmModel(provider);
 
   const envKey = isZhipu ? process.env.ZHIPU_API_KEY?.trim() : process.env.DASHSCOPE_API_KEY?.trim();
   const apiKey = input.byokApiKey?.trim() || envKey || '';
@@ -1230,8 +1440,8 @@ async function analyzeWithOpenAiCompatibleVlm(
     } catch (err) {
       if ((err instanceof Error && err.name === 'AbortError') || controller.signal.aborted) {
         throw new VlmAnalyzerError(
-          'UPSTREAM_TIMEOUT',
-          '国内多模态识衣服务读取响应超时，请稍后重试',
+          'UPSTREAM_BODY_TIMEOUT',
+          '国内多模态识衣服务已响应但读取响应体超时，请稍后重试',
           504,
         );
       }
@@ -1247,11 +1457,13 @@ async function analyzeWithOpenAiCompatibleVlm(
 
   const assistantText = extractAssistantTextFromChatCompletion(jsonPayload);
   const extractedObject = extractFirstJsonObject(assistantText);
+  assertMeaningfulUpstreamGarmentObject(extractedObject);
 
   return sanitizeParsedGarmentSpecs(extractedObject, {
     hasSizeChartImage: hasChart,
     provider,
     model,
+    parserVersion: VLM_SPECS_PARSER_VERSION,
     clientHintColor: input.clientHintColor,
     usedByok: Boolean(input.byokApiKey?.trim()),
   });

@@ -12,7 +12,20 @@ export interface DetectedFaceBox {
   height: number;
 }
 
-export type FaceMaskStrategy = 'face-detector' | 'top-band-fallback' | 'none';
+export type FaceMaskStrategy =
+  | 'face-detector'
+  | 'face-detector+top-band'
+  | 'top-band-fallback'
+  | 'none';
+
+export interface ComputeHeadMaskOptions {
+  /**
+   * Whether to overlay the manual full-width top safety band (`headMaskRatio`) on top of
+   * detected face boxes. Defaults to `true` so raising the manual ratio slider always expands
+   * coverage even when FaceDetector only partially detects faces or misses a second subject.
+   */
+  overlayTopBand?: boolean;
+}
 
 export interface ProcessedLocalImageResult {
   blob: Blob;
@@ -162,19 +175,34 @@ export function scaleDimensionsToMax(
 
 /**
  * Computes one or more head/face masking rectangles in canvas coordinates.
- * - When FaceDetector returns 1..N valid face boxes, expands generous head/neck safety margins around EVERY face.
- * - When FaceDetector is unavailable or detects 0 faces, deterministically masks a 100% FULL-WIDTH top safety band
- *   (`x = 0 .. canvasWidth`, `y = 0 .. canvasHeight * headMaskRatio`) so off-center portraits cannot leak facial pixels.
+ * - Always computes the 100% FULL-WIDTH top safety band (`x = 0 .. canvasWidth`, `y = 0 .. canvasHeight * headMaskRatio`).
+ * - When FaceDetector returns 1..N valid face boxes, expands generous head/neck safety margins around EVERY detected face,
+ *   and by default (`overlayTopBand !== false`) overlays the manual full-width top band so manual slider adjustments
+ *   reliably expand coverage when FaceDetector partially misses a face.
+ * - When FaceDetector is unavailable or detects 0 faces, deterministically applies the 100% FULL-WIDTH top safety band.
  */
 export function computeHeadMaskRects(
   canvasWidth: number,
   canvasHeight: number,
   headMaskRatio = 0.24,
   detectedFaces?: readonly DetectedFaceBox[] | null,
-): { rects: MaskRect[]; strategy: 'face-detector' | 'top-band-fallback' } {
+  options?: ComputeHeadMaskOptions,
+): {
+  rects: MaskRect[];
+  strategy: 'face-detector' | 'face-detector+top-band' | 'top-band-fallback';
+} {
   assertSafeSourceDimensions(canvasWidth, canvasHeight);
   const w = Math.max(1, Math.round(canvasWidth));
   const h = Math.max(1, Math.round(canvasHeight));
+
+  const ratio = clamp(Number.isFinite(headMaskRatio) ? headMaskRatio : 0.24, 0.16, 0.55);
+  const maskHeight = clamp(Math.round(h * ratio), 1, h);
+  const topBandRect: MaskRect = {
+    x: 0,
+    y: 0,
+    width: w,
+    height: maskHeight,
+  };
 
   const validFaces = (detectedFaces ?? []).filter(
     face =>
@@ -188,7 +216,7 @@ export function computeHeadMaskRects(
   );
 
   if (validFaces.length > 0) {
-    const rects: MaskRect[] = [];
+    const faceRects: MaskRect[] = [];
     for (const face of validFaces) {
       const padX = face.width * 0.34;
       const padTop = face.height * 0.5;
@@ -199,28 +227,26 @@ export function computeHeadMaskRects(
       const x1 = clamp(Math.ceil(face.x + face.width + padX), x0 + 1, w);
       const y1 = clamp(Math.ceil(face.y + face.height + padBottom), y0 + 1, h);
 
-      rects.push({
+      faceRects.push({
         x: x0,
         y: y0,
         width: x1 - x0,
         height: y1 - y0,
       });
     }
-    return { rects, strategy: 'face-detector' };
+
+    if (options?.overlayTopBand !== false) {
+      return {
+        rects: [topBandRect, ...faceRects],
+        strategy: 'face-detector+top-band',
+      };
+    }
+
+    return { rects: faceRects, strategy: 'face-detector' };
   }
 
-  const ratio = clamp(Number.isFinite(headMaskRatio) ? headMaskRatio : 0.24, 0.16, 0.5);
-  const maskHeight = clamp(Math.round(h * ratio), 1, h);
-
   return {
-    rects: [
-      {
-        x: 0,
-        y: 0,
-        width: w,
-        height: maskHeight,
-      },
-    ],
+    rects: [topBandRect],
     strategy: 'top-band-fallback',
   };
 }
@@ -501,6 +527,7 @@ export async function processLocalAvatarImage(
     mode: 'L2_BLUR_FACE' | 'L3_FULL_LOCAL';
     maxDimension?: number;
     headMaskRatio?: number;
+    overlayTopBand?: boolean;
   },
 ): Promise<ProcessedLocalImageResult> {
   if (typeof document === 'undefined') {
@@ -535,11 +562,13 @@ export async function processLocalAvatarImage(
       const detectedFaces = await tryDetectAllFacesInBrowser(canvas);
       detectedFaceCount = detectedFaces.length;
 
+      const effectiveRatio = options.headMaskRatio ?? 0.24;
       const plan = computeHeadMaskRects(
         target.width,
         target.height,
-        options.headMaskRatio ?? 0.24,
+        effectiveRatio,
         detectedFaces,
+        { overlayTopBand: options.overlayTopBand },
       );
       maskStrategy = plan.strategy;
 
@@ -564,7 +593,7 @@ export async function processLocalAvatarImage(
 
       const primaryRect = appliedRects[0];
       if (primaryRect && primaryRect.width >= 60 && primaryRect.height >= 28) {
-        const pillWidth = Math.min(primaryRect.width - 12, 208);
+        const pillWidth = Math.min(primaryRect.width - 12, 248);
         const pillHeight = 24;
         const pillX = primaryRect.x + (primaryRect.width - pillWidth) / 2;
         const pillY = primaryRect.y + (primaryRect.height - pillHeight) / 2;
@@ -576,10 +605,13 @@ export async function processLocalAvatarImage(
         ctx.font = 'bold 11px sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        const badgeLabel =
-          maskStrategy === 'face-detector'
-            ? `已自动检测遮挡 ${detectedFaceCount} 处面部`
-            : '顶部全宽已遮挡 · 请确认覆盖面部';
+        const ratioPct = Math.round(clamp(effectiveRatio, 0.16, 0.55) * 100);
+        let badgeLabel = `顶部 ${ratioPct}% 全宽已遮挡 · 请确认覆盖面部`;
+        if (maskStrategy === 'face-detector+top-band') {
+          badgeLabel = `已遮挡 ${detectedFaceCount} 处面部 + 顶部 ${ratioPct}% 全宽`;
+        } else if (maskStrategy === 'face-detector') {
+          badgeLabel = `已自动检测遮挡 ${detectedFaceCount} 处面部`;
+        }
         ctx.fillText(badgeLabel, pillX + pillWidth / 2, pillY + pillHeight / 2);
       }
     }

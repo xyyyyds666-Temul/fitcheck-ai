@@ -3,7 +3,12 @@
 import { useRouter } from 'next/navigation';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { SerializedGarmentAnalysis } from '@/lib/analyze';
-import { PLATFORM_TAG_OPTIONS } from '@/lib/analyze-shared';
+import {
+  PLATFORM_TAG_OPTIONS,
+  type WorkbenchSubmittedImagesSnapshot,
+  describeSizeChartSource,
+  resolveWorkbenchSubmissionImages,
+} from '@/lib/analyze-shared';
 import {
   ACCOUNT_LIFECYCLE_CHANNEL,
   type AccountLifecycleMessage,
@@ -54,6 +59,13 @@ const PROVIDER_BADGES: Record<VlmProviderKind, string> = {
   dashscope: '阿里云百炼 Qwen-VL',
 };
 
+const SIZE_CHART_BADGE_CLASSES = {
+  emerald: 'bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200',
+  amber: 'bg-amber-50 text-amber-900 ring-1 ring-amber-200',
+  rose: 'bg-rose-50 text-rose-800 ring-1 ring-rose-200',
+  zinc: 'bg-zinc-100 text-zinc-600',
+} as const;
+
 function analysisThumbItemId(analysisId: string): string {
   return `analysis:${analysisId}`;
 }
@@ -90,11 +102,15 @@ export function GarmentAnalyzerWorkbench({
   const uid = useId();
   const dialogTitleId = `${uid}-size-chart-dialog-title`;
 
-  // Step 1 & Step 2 draft screenshot states
+  // Step 1 & Step 2 draft screenshot states + last actually-submitted selection snapshot
   const [garmentDraft, setGarmentDraft] = useState<ProcessedGarmentScreenshot | null>(null);
   const [garmentPreviewUrl, setGarmentPreviewUrl] = useState<string | null>(null);
   const [sizeChartDraft, setSizeChartDraft] = useState<ProcessedGarmentScreenshot | null>(null);
   const [sizeChartPreviewUrl, setSizeChartPreviewUrl] = useState<string | null>(null);
+  const [lastSubmittedImages, setLastSubmittedImages] = useState<
+    WorkbenchSubmittedImagesSnapshot<ProcessedGarmentScreenshot, ProcessedGarmentScreenshot> | null
+  >(null);
+  const [draftChangedSinceSubmit, setDraftChangedSinceSubmit] = useState<boolean>(false);
 
   // Optional shopping metadata & BYOK states (omitted from request until explicitly touched so cache hits preserve saved values)
   const [platformTag, setPlatformTag] = useState<string>('');
@@ -223,6 +239,7 @@ export function GarmentAnalyzerWorkbench({
 
       setGarmentDraft(processed);
       setGarmentPreviewUrl(nextGarmentUrl);
+      setDraftChangedSinceSubmit(true);
 
       if (autoOpenModal) {
         openSizeChartModal();
@@ -260,6 +277,7 @@ export function GarmentAnalyzerWorkbench({
 
       setSizeChartDraft(processed);
       setSizeChartPreviewUrl(nextChartUrl);
+      setDraftChangedSinceSubmit(true);
     } catch (err) {
       if (!unmountedRef.current) {
         setErrorMsg(err instanceof Error ? err.message : '尺码表截图本地处理失败，请更换图片');
@@ -408,6 +426,8 @@ export function GarmentAnalyzerWorkbench({
             setGarmentPreviewUrl(null);
             setSizeChartDraft(null);
             setSizeChartPreviewUrl(null);
+            setLastSubmittedImages(null);
+            setDraftChangedSinceSubmit(false);
             setHistoryThumbUrls({});
           } else if (msg.type === 'ACCOUNT_DESTROY_ABORTED') {
             setLocalDestroyingBarrier(userId, false);
@@ -432,8 +452,22 @@ export function GarmentAnalyzerWorkbench({
     };
   }, [userId, router]);
 
-  async function runAnalyzeRequest(options: { skipSizeChart: boolean; forceRefresh?: boolean }) {
-    if (!garmentDraft || analyzingRef.current || deletingRef.current || destroyingRef.current) {
+  async function runAnalyzeRequest(options: { skipSizeChart?: boolean; forceRefresh?: boolean }) {
+    if (analyzingRef.current || deletingRef.current || destroyingRef.current) {
+      return;
+    }
+
+    const isForceRefresh = options.forceRefresh === true;
+    const resolvedSubmission = resolveWorkbenchSubmissionImages({
+      mode: isForceRefresh ? 'force_refresh' : 'regular',
+      skipSizeChart: options.skipSizeChart,
+      currentGarment: garmentDraft,
+      currentSizeChart: sizeChartDraft,
+      lastSubmitted: lastSubmittedImages,
+      draftChangedSinceLastSubmit: draftChangedSinceSubmit,
+    });
+
+    if (!resolvedSubmission) {
       return;
     }
 
@@ -446,6 +480,10 @@ export function GarmentAnalyzerWorkbench({
       }
     }
 
+    // Record the exact submitted image choice before firing so forceRefresh without input edits strictly replays it.
+    setLastSubmittedImages(resolvedSubmission);
+    setDraftChangedSinceSubmit(false);
+
     analyzingRef.current = true;
     setAnalyzing(true);
     setErrorMsg(null);
@@ -454,14 +492,16 @@ export function GarmentAnalyzerWorkbench({
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
-    const chartPayload = options.skipSizeChart ? null : (sizeChartDraft?.dataUrl ?? null);
+    const targetGarment = resolvedSubmission.garment;
+    const chartPayload = resolvedSubmission.sizeChart?.dataUrl ?? null;
+    const effectiveSkippedChart = resolvedSubmission.skippedSizeChart;
     const trimmedByok = byokApiKey.trim();
 
     const requestBody: Record<string, unknown> = {
-      garmentImageDataUrl: garmentDraft.dataUrl,
+      garmentImageDataUrl: targetGarment.dataUrl,
       sizeChartImageDataUrl: chartPayload,
-      clientHintColor: garmentDraft.dominantColor,
-      forceRefresh: options.forceRefresh === true,
+      clientHintColor: targetGarment.dominantColor,
+      forceRefresh: isForceRefresh,
     };
     if (platformTouched) {
       requestBody.platformTag = platformTag || null;
@@ -504,7 +544,7 @@ export function GarmentAnalyzerWorkbench({
         const rec = await saveLocalGarmentThumb(
           userId,
           analysisThumbItemId(savedAnalysis.id),
-          garmentDraft.thumbBlob,
+          targetGarment.thumbBlob,
         );
         if (!unmountedRef.current && !destroyingRef.current) {
           const prevThumbUrl = historyThumbUrlsRef.current[savedAnalysis.id];
@@ -531,11 +571,16 @@ export function GarmentAnalyzerWorkbench({
       });
       resetOptionalMetadataDraft();
 
-      let successText = '已完成衣服款式 + 尺码表双图结构化解析（¥0 免费不扣试穿额度）';
+      const isSimulatedEngine = savedAnalysis.parsedSpecs.analyzerMeta.provider === 'mock';
+      let successText = isSimulatedEngine
+        ? '已完成双图模拟模板解析（当前为 Mock 演示通道 · ¥0 不扣试穿额度）'
+        : '已完成衣服款式 + 尺码表双图结构化解析（¥0 免费不扣试穿额度）';
       if (isCacheHit) {
         successText = '命中 SHA-256 截图去重缓存 · 零上游调用秒级返回（¥0 免费不扣试穿额度）';
-      } else if (options.skipSizeChart) {
-        successText = '已完成单图款式视觉解析（已跳过尺码表 · ¥0 免费不扣试穿额度）';
+      } else if (effectiveSkippedChart) {
+        successText = isSimulatedEngine
+          ? '已完成单图模拟款式解析（已跳过尺码表 · Mock 演示通道）'
+          : '已完成单图款式视觉解析（已跳过尺码表 · ¥0 免费不扣试穿额度）';
       }
       setStatusBanner({ cacheHit: isCacheHit, text: successText });
     } catch (err) {
@@ -607,6 +652,8 @@ export function GarmentAnalyzerWorkbench({
     setGarmentPreviewUrl(null);
     setSizeChartDraft(null);
     setSizeChartPreviewUrl(null);
+    setLastSubmittedImages(null);
+    setDraftChangedSinceSubmit(false);
     resetOptionalMetadataDraft();
     setErrorMsg(null);
     setStatusBanner(null);
@@ -619,6 +666,28 @@ export function GarmentAnalyzerWorkbench({
   const primaryAnalyzeLabel = sizeChartDraft
     ? '开始双图精准识衣（含尺码表 OCR）'
     : '跳过尺码图 · 仅凭款式图直接识衣';
+
+  function renderDraftChartStatusBadge() {
+    if (!sizeChartDraft) {
+      return (
+        <span className="rounded-full bg-amber-100 px-2.5 py-0.5 font-medium text-amber-900">
+          未附带尺码表（可补传或直接跳过）
+        </span>
+      );
+    }
+    if (!draftChangedSinceSubmit && lastSubmittedImages?.skippedSizeChart) {
+      return (
+        <span className="rounded-full bg-amber-100 px-2.5 py-0.5 font-medium text-amber-900">
+          草稿含尺码图（上次提交已跳过；点下方主按钮可按双图解析）
+        </span>
+      );
+    }
+    return (
+      <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 font-medium text-emerald-900">
+        已附带尺码表图（{sizeChartDraft.sizeKb} KB）
+      </span>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -866,15 +935,7 @@ export function GarmentAnalyzerWorkbench({
                     <span className="rounded-full bg-white px-2.5 py-0.5 text-zinc-700 ring-1 ring-zinc-200">
                       画布初测色调：{garmentDraft.dominantColor}
                     </span>
-                    {sizeChartDraft ? (
-                      <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 font-medium text-emerald-900">
-                        已附带尺码表图（{sizeChartDraft.sizeKb} KB）
-                      </span>
-                    ) : (
-                      <span className="rounded-full bg-amber-100 px-2.5 py-0.5 font-medium text-amber-900">
-                        未附带尺码表（可补传或直接跳过）
-                      </span>
-                    )}
+                    {renderDraftChartStatusBadge()}
                   </div>
 
                   {sizeChartPreviewUrl && (
@@ -899,6 +960,7 @@ export function GarmentAnalyzerWorkbench({
                           }
                           setSizeChartDraft(null);
                           setSizeChartPreviewUrl(null);
+                          setDraftChangedSinceSubmit(true);
                         }}
                         className="rounded-lg px-2.5 py-1 text-xs text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800"
                       >
@@ -966,13 +1028,12 @@ export function GarmentAnalyzerWorkbench({
         {statusBanner && (
           <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/80 px-4 py-3 text-xs font-medium text-emerald-950">
             <span>{statusBanner.text}</span>
-            {garmentDraft && (
+            {(garmentDraft || lastSubmittedImages) && (
               <button
                 type="button"
                 disabled={analyzing}
                 onClick={() =>
                   void runAnalyzeRequest({
-                    skipSizeChart: !sizeChartDraft,
                     forceRefresh: true,
                   })
                 }
@@ -1147,17 +1208,19 @@ export function GarmentAnalyzerWorkbench({
                       ¥{activeAnalysis.priceCny}
                     </span>
                   )}
-                  <span
-                    className={`rounded-md px-2 py-0.5 font-medium ${
-                      activeAnalysis.parsedSpecs.sizeChartSource === 'ocr_from_chart'
-                        ? 'bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200'
-                        : 'bg-zinc-100 text-zinc-600'
-                    }`}
-                  >
-                    {activeAnalysis.parsedSpecs.sizeChartSource === 'ocr_from_chart'
-                      ? `尺码表 OCR 已提取 (${activeAnalysis.parsedSpecs.sizeChart.length} 码)`
-                      : '无尺码表 · 款式视觉推断'}
-                  </span>
+                  {(() => {
+                    const chartUi = describeSizeChartSource(
+                      activeAnalysis.parsedSpecs.sizeChartSource,
+                      activeAnalysis.parsedSpecs.sizeChart.length,
+                    );
+                    return (
+                      <span
+                        className={`rounded-md px-2 py-0.5 font-medium ${SIZE_CHART_BADGE_CLASSES[chartUi.badgeTone]}`}
+                      >
+                        {chartUi.badgeLabel}
+                      </span>
+                    );
+                  })()}
                   {lastCacheHit && (
                     <span className="rounded-md bg-sky-50 px-2 py-0.5 font-semibold text-sky-800 ring-1 ring-sky-200">
                       SHA-256 缓存秒回
@@ -1280,58 +1343,74 @@ export function GarmentAnalyzerWorkbench({
           </div>
 
           {/* Structured Size Chart Table */}
-          <div className="mt-5">
-            <div className="flex items-center justify-between">
-              <h4 className="text-xs font-bold text-zinc-900">
-                结构化平铺尺码表（单位：{activeAnalysis.parsedSpecs.sizeChartUnit}，围度已归一为整圈周长）
-              </h4>
-            </div>
+          {(() => {
+            const chartUi = describeSizeChartSource(
+              activeAnalysis.parsedSpecs.sizeChartSource,
+              activeAnalysis.parsedSpecs.sizeChart.length,
+            );
+            return (
+              <div className="mt-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="text-xs font-bold text-zinc-900">
+                    结构化平铺尺码表（单位：{activeAnalysis.parsedSpecs.sizeChartUnit}，围度已归一为整圈周长）
+                  </h4>
+                </div>
 
-            {activeAnalysis.parsedSpecs.sizeChart.length > 0 ? (
-              <div className="mt-2.5 overflow-x-auto rounded-xl border border-zinc-200">
-                <table className="w-full min-w-[540px] border-collapse text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-zinc-200 bg-zinc-50 text-zinc-600">
-                      <th className="px-3.5 py-2.5 font-semibold">尺码</th>
-                      <th className="px-3.5 py-2.5 font-semibold">衣长/裙长</th>
-                      <th className="px-3.5 py-2.5 font-semibold">裤长</th>
-                      <th className="px-3.5 py-2.5 font-semibold">胸围</th>
-                      <th className="px-3.5 py-2.5 font-semibold">腰围</th>
-                      <th className="px-3.5 py-2.5 font-semibold">臀围</th>
-                      <th className="px-3.5 py-2.5 font-semibold">肩宽</th>
-                      <th className="px-3.5 py-2.5 font-semibold">袖长</th>
-                      <th className="px-3.5 py-2.5 font-semibold">建议体重(kg)</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-zinc-100">
-                    {activeAnalysis.parsedSpecs.sizeChart.map(row => (
-                      <tr key={row.size} className="hover:bg-zinc-50/80">
-                        <td className="px-3.5 py-2.5 font-bold text-zinc-900">{row.size}</td>
-                        <td className="px-3.5 py-2.5 text-zinc-700">
-                          {row.garmentLengthCm ?? '—'}
-                        </td>
-                        <td className="px-3.5 py-2.5 text-zinc-700">{row.pantsLengthCm ?? '—'}</td>
-                        <td className="px-3.5 py-2.5 text-zinc-700">{row.chestCm ?? '—'}</td>
-                        <td className="px-3.5 py-2.5 text-zinc-700">{row.waistCm ?? '—'}</td>
-                        <td className="px-3.5 py-2.5 text-zinc-700">{row.hipCm ?? '—'}</td>
-                        <td className="px-3.5 py-2.5 text-zinc-700">{row.shoulderCm ?? '—'}</td>
-                        <td className="px-3.5 py-2.5 text-zinc-700">{row.sleeveCm ?? '—'}</td>
-                        <td className="px-3.5 py-2.5 text-zinc-700">
-                          {row.recommendedWeightKgRange
-                            ? `${row.recommendedWeightKgRange[0]} ~ ${row.recommendedWeightKgRange[1]} kg`
-                            : '—'}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                {chartUi.mockBanner && (
+                  <div className="mt-2 rounded-xl border border-amber-200 bg-amber-50/80 px-3.5 py-2.5 text-xs text-amber-950">
+                    {chartUi.mockBanner}
+                  </div>
+                )}
+
+                {activeAnalysis.parsedSpecs.sizeChart.length > 0 ? (
+                  <div className="mt-2.5 overflow-x-auto rounded-xl border border-zinc-200">
+                    <table className="w-full min-w-[540px] border-collapse text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-zinc-200 bg-zinc-50 text-zinc-600">
+                          <th className="px-3.5 py-2.5 font-semibold">尺码</th>
+                          <th className="px-3.5 py-2.5 font-semibold">衣长/裙长</th>
+                          <th className="px-3.5 py-2.5 font-semibold">裤长</th>
+                          <th className="px-3.5 py-2.5 font-semibold">胸围</th>
+                          <th className="px-3.5 py-2.5 font-semibold">腰围</th>
+                          <th className="px-3.5 py-2.5 font-semibold">臀围</th>
+                          <th className="px-3.5 py-2.5 font-semibold">肩宽</th>
+                          <th className="px-3.5 py-2.5 font-semibold">袖长</th>
+                          <th className="px-3.5 py-2.5 font-semibold">建议体重(kg)</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-zinc-100">
+                        {activeAnalysis.parsedSpecs.sizeChart.map(row => (
+                          <tr key={row.size} className="hover:bg-zinc-50/80">
+                            <td className="px-3.5 py-2.5 font-bold text-zinc-900">{row.size}</td>
+                            <td className="px-3.5 py-2.5 text-zinc-700">
+                              {row.garmentLengthCm ?? '—'}
+                            </td>
+                            <td className="px-3.5 py-2.5 text-zinc-700">
+                              {row.pantsLengthCm ?? '—'}
+                            </td>
+                            <td className="px-3.5 py-2.5 text-zinc-700">{row.chestCm ?? '—'}</td>
+                            <td className="px-3.5 py-2.5 text-zinc-700">{row.waistCm ?? '—'}</td>
+                            <td className="px-3.5 py-2.5 text-zinc-700">{row.hipCm ?? '—'}</td>
+                            <td className="px-3.5 py-2.5 text-zinc-700">{row.shoulderCm ?? '—'}</td>
+                            <td className="px-3.5 py-2.5 text-zinc-700">{row.sleeveCm ?? '—'}</td>
+                            <td className="px-3.5 py-2.5 text-zinc-700">
+                              {row.recommendedWeightKgRange
+                                ? `${row.recommendedWeightKgRange[0]} ~ ${row.recommendedWeightKgRange[1]} kg`
+                                : '—'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="mt-2.5 rounded-xl border border-dashed border-zinc-300 bg-zinc-50/60 px-4 py-3.5 text-xs text-zinc-600">
+                    {chartUi.emptyNotice}
+                  </div>
+                )}
               </div>
-            ) : (
-              <div className="mt-2.5 rounded-xl border border-dashed border-zinc-300 bg-zinc-50/60 px-4 py-3.5 text-xs text-zinc-600">
-                本次解析未上传商家尺码表（<code className="font-mono">sizeChartSource: inferred_no_chart</code>）。如需厘米级胸腰臀余量比对，可随时补充详情页尺码表截图重新解析。
-              </div>
-            )}
-          </div>
+            );
+          })()}
 
           {showRawJson && (
             <div className="mt-4">
@@ -1392,9 +1471,12 @@ export function GarmentAnalyzerWorkbench({
                         {item.platformTag && <span>{item.platformTag}</span>}
                         {item.priceCny !== null && <span>¥{item.priceCny}</span>}
                         <span>
-                          {item.parsedSpecs.sizeChart.length > 0
-                            ? `${item.parsedSpecs.sizeChart.length}码已解析`
-                            : '款式推断'}
+                          {
+                            describeSizeChartSource(
+                              item.parsedSpecs.sizeChartSource,
+                              item.parsedSpecs.sizeChart.length,
+                            ).historyLabel
+                          }
                         </span>
                       </div>
                     </div>

@@ -3,11 +3,13 @@ import { getPrismaClient } from './db';
 import type { WardrobeCategory } from './profile-shared';
 import {
   type ParsedGarmentSpecs,
+  VLM_SPECS_PARSER_VERSION,
   VlmAnalyzerError,
   analyzeGarmentWithVlm,
   assertVlmApiKeyPresent,
   computeCompositeAnalysisSha256,
   parseAndValidateImageDataUrl,
+  resolveConfiguredVlmModel,
   resolveConfiguredVlmProvider,
   sanitizeParsedGarmentSpecs,
   sha256Hex,
@@ -23,6 +25,7 @@ export interface PreliminaryFitReport {
   summaryHeadline: string;
   roastWarnings: string[];
   sizeChartReady: boolean;
+  isSimulatedData?: boolean;
 }
 
 export interface SerializedGarmentAnalysis {
@@ -149,14 +152,16 @@ function normalizeByokCredentials(
   let providerOverride: VlmProviderKind =
     configuredProvider === 'mock' ? 'zhipu' : configuredProvider;
   if (rawProvider !== undefined && rawProvider !== null && rawProvider !== '') {
-    if (rawProvider !== 'zhipu' && rawProvider !== 'dashscope') {
+    const normalizedOverride =
+      typeof rawProvider === 'string' ? rawProvider.trim().toLowerCase() : '';
+    if (normalizedOverride !== 'zhipu' && normalizedOverride !== 'dashscope') {
       throw new VlmAnalyzerError(
         'INVALID_BYOK_PROVIDER',
         'BYOK 多模态通道仅支持 zhipu（智谱）或 dashscope（阿里云百炼）',
         400,
       );
     }
-    providerOverride = rawProvider;
+    providerOverride = normalizedOverride;
   }
 
   return {
@@ -166,9 +171,19 @@ function normalizeByokCredentials(
 }
 
 function buildDay3PreliminaryFitReport(specs: ParsedGarmentSpecs): PreliminaryFitReport {
-  const headline = specs.hasSizeChartImage
-    ? `已提取 ${specs.sizeChart.length} 档平铺尺码与面料参数（尺码精准测算将在体检引擎中联动）`
-    : '已从商品图提取款式、版型与材质特征（本次已跳过尺码表）';
+  const isSimulated =
+    specs.analyzerMeta.provider === 'mock' || specs.sizeChartSource === 'mock_from_chart';
+
+  let headline = '已从商品图提取款式、版型与材质特征（本次未上传尺码表）';
+  if (specs.sizeChartSource === 'ocr_from_chart') {
+    headline = `已通过 OCR 提取 ${specs.sizeChart.length} 档真实平铺尺码与面料参数（尺码精准测算将在体检引擎中联动）`;
+  } else if (specs.sizeChartSource === 'mock_from_chart') {
+    headline = `【模拟数据】已加载 ${specs.sizeChart.length} 档 Mock 模拟尺码模板（非真实 OCR 提取，尺码结果仅供演示）`;
+  } else if (specs.sizeChartSource === 'chart_uploaded_unrecognized') {
+    headline = '已上传尺码/面料图，但未识别出有效尺码行，当前仅提取款式视觉特征（可更换清晰尺码表重试）';
+  } else if (isSimulated) {
+    headline = '【模拟数据】已生成单图款式模拟特征（当前为 Mock 演示引擎，本次已跳过尺码表）';
+  }
 
   return {
     schemaVersion: 1,
@@ -176,7 +191,11 @@ function buildDay3PreliminaryFitReport(specs: ParsedGarmentSpecs): PreliminaryFi
     recommendedSize: null,
     summaryHeadline: headline,
     roastWarnings: specs.riskHintsFromVisual,
-    sizeChartReady: specs.hasSizeChartImage && specs.sizeChart.length > 0,
+    sizeChartReady:
+      (specs.sizeChartSource === 'ocr_from_chart' ||
+        specs.sizeChartSource === 'mock_from_chart') &&
+      specs.sizeChart.length > 0,
+    ...(isSimulated ? { isSimulatedData: true } : {}),
   };
 }
 
@@ -189,6 +208,11 @@ function safeParseStoredSpecs(rawJson: string): ParsedGarmentSpecs | null {
     const provider: VlmProviderKind =
       meta.provider === 'zhipu' || meta.provider === 'dashscope' ? meta.provider : 'mock';
     const model = typeof meta.model === 'string' && meta.model ? meta.model : 'unknown';
+    // Preserve exact stored parserVersion (default 1 for legacy Day 3 rows) so rule upgrades invalidate stale cache cleanly.
+    const storedParserVersion =
+      typeof meta.parserVersion === 'number' && Number.isFinite(meta.parserVersion)
+        ? meta.parserVersion
+        : 1;
     const hasSizeChartImage = Boolean(obj.hasSizeChartImage);
     const usedByok = meta.usedByok === true;
 
@@ -196,6 +220,7 @@ function safeParseStoredSpecs(rawJson: string): ParsedGarmentSpecs | null {
       hasSizeChartImage,
       provider,
       model,
+      parserVersion: storedParserVersion,
       allowHalfMeasurementInference: false,
       usedByok,
     });
@@ -215,6 +240,10 @@ function safeParseStoredFitReport(
   try {
     const parsed = JSON.parse(rawJson) as Partial<PreliminaryFitReport>;
     if (parsed && typeof parsed === 'object' && typeof parsed.summaryHeadline === 'string') {
+      const isSimulated =
+        parsed.isSimulatedData === true ||
+        fallbackSpecs.analyzerMeta.provider === 'mock' ||
+        fallbackSpecs.sizeChartSource === 'mock_from_chart';
       return {
         schemaVersion: 1,
         stage: parsed.stage === 'day4_evaluated' ? 'day4_evaluated' : 'day3_specs_ready',
@@ -225,6 +254,7 @@ function safeParseStoredFitReport(
           ? parsed.roastWarnings.filter((x): x is string => typeof x === 'string').slice(0, 8)
           : fallbackSpecs.riskHintsFromVisual,
         sizeChartReady: Boolean(parsed.sizeChartReady),
+        ...(isSimulated ? { isSimulatedData: true } : {}),
       };
     }
   } catch {
@@ -264,14 +294,68 @@ export function serializeGarmentAnalysis(row: GarmentAnalysis): SerializedGarmen
 }
 
 const EPOCH_ZERO_ISO = '1970-01-01T00:00:00.000Z';
-const RETRIABLE_UNBILLED_CODES = new Set([
+
+/**
+ * Errors where the upstream gateway explicitly rejected the request BEFORE running model inference
+ * (or the TCP connection failed prior to receiving an HTTP response). Safe to refund reserved daily quota.
+ *
+ * NOTE: Timeouts (`UPSTREAM_TIMEOUT`, `UPSTREAM_BODY_TIMEOUT`), upstream 5xx (`UPSTREAM_HTTP_ERROR`),
+ * and post-200 parse/empty-spec errors (`UPSTREAM_PARSE_ERROR`, `UPSTREAM_EMPTY_SPECS`, etc.) have
+ * UNKNOWN or CONFIRMED upstream inference billing, so their daily cap slot MUST be conservatively retained
+ * and tracked separately under `vlm:uncertain:YYYY-MM-DD` to guarantee outbound spend never exceeds `DAILY_LIVE_VLM_CAP`.
+ */
+const CLEARLY_UNBILLED_ERROR_CODES = new Set([
   'MISSING_VLM_API_KEY',
   'UPSTREAM_AUTH_FAILED',
   'UPSTREAM_RATE_LIMITED',
-  'UPSTREAM_HTTP_ERROR',
   'UPSTREAM_NETWORK_ERROR',
-  'UPSTREAM_TIMEOUT',
 ]);
+
+export interface DailyLiveVlmUsageSnapshot {
+  dayKey: string;
+  dailyCap: number;
+  reservedTotal: number;
+  confirmedCount: number;
+  uncertainCount: number;
+}
+
+export async function getDailyLiveVlmUsageSnapshot(
+  db: PrismaClient = getPrismaClient(),
+  nowMs = Date.now(),
+): Promise<DailyLiveVlmUsageSnapshot> {
+  const dayKey = formatLocalDayKey(nowMs);
+  const dailyKey = `vlm:daily:${dayKey}`;
+  const confirmedKey = `vlm:confirmed:${dayKey}`;
+  const uncertainKey = `vlm:uncertain:${dayKey}`;
+
+  const rows = await db.liveUsageCounter.findMany({
+    where: {
+      scopeKey: { in: [dailyKey, confirmedKey, uncertainKey] },
+    },
+  });
+  const byKey = new Map(rows.map(r => [r.scopeKey, r.usedCount]));
+
+  return {
+    dayKey,
+    dailyCap: getDailyLiveVlmCap(),
+    reservedTotal: byKey.get(dailyKey) ?? 0,
+    confirmedCount: byKey.get(confirmedKey) ?? 0,
+    uncertainCount: byKey.get(uncertainKey) ?? 0,
+  };
+}
+
+async function incrementDiagnosticCounter(
+  db: PrismaClient,
+  scopeKey: string,
+  nowIso: string,
+): Promise<void> {
+  await db.$executeRaw`
+    INSERT INTO "LiveUsageCounter" ("scopeKey", "usedCount", "updatedAt")
+    VALUES (${scopeKey}, 1, ${nowIso})
+    ON CONFLICT("scopeKey") DO UPDATE
+    SET "usedCount" = "usedCount" + 1, "updatedAt" = ${nowIso}
+  `.catch(() => {});
+}
 
 function formatLocalDayKey(nowMs: number): string {
   const d = new Date(nowMs);
@@ -344,7 +428,9 @@ async function releaseSlidingCooldownLock(db: PrismaClient, cooldownKey: string)
 }
 
 interface LiveVlmReservation {
-  rollback: () => Promise<void>;
+  rollbackAllUnbilled: () => Promise<void>;
+  markBillingUncertainAndKeepDailySlot: () => Promise<void>;
+  markConfirmedSuccess: () => Promise<void>;
 }
 
 /**
@@ -378,7 +464,10 @@ async function reserveServerFundedLiveVlmQuota(
   const cooldownKey = `vlm:cooldown:${userHash}:${compositeSha256.slice(0, 24)}`;
   const minuteBucket = Math.floor(nowMs / PER_USER_LIVE_VLM_WINDOW_MS);
   const userRateKey = `vlm:rate:${userHash}:${minuteBucket}`;
-  const dailyKey = `vlm:daily:${formatLocalDayKey(nowMs)}`;
+  const dayKey = formatLocalDayKey(nowMs);
+  const dailyKey = `vlm:daily:${dayKey}`;
+  const confirmedKey = `vlm:confirmed:${dayKey}`;
+  const uncertainKey = `vlm:uncertain:${dayKey}`;
 
   const acquiredCooldown = await tryAcquireSlidingCooldownLock(
     db,
@@ -420,19 +509,33 @@ async function reserveServerFundedLiveVlmQuota(
     );
   }
 
-  // Opportunistically prune transient rate/cooldown keys older than 48 hours without touching today's daily key.
+  // Opportunistically prune transient rate/cooldown keys older than 48 hours without touching daily/diagnostic keys.
   const staleCutoffIso = new Date(nowMs - 48 * 3600 * 1000).toISOString();
   void db.$executeRaw`
     DELETE FROM "LiveUsageCounter"
-    WHERE "updatedAt" < ${staleCutoffIso} AND "scopeKey" NOT LIKE 'vlm:daily:%'
+    WHERE "updatedAt" < ${staleCutoffIso}
+      AND "scopeKey" NOT LIKE 'vlm:daily:%'
+      AND "scopeKey" NOT LIKE 'vlm:confirmed:%'
+      AND "scopeKey" NOT LIKE 'vlm:uncertain:%'
   `.catch(() => {});
 
   return {
-    rollback: async () => {
+    rollbackAllUnbilled: async () => {
       const rollbackIso = new Date().toISOString();
       await releaseAtomicCounterSlot(db, dailyKey, rollbackIso);
       await releaseAtomicCounterSlot(db, userRateKey, rollbackIso);
       await releaseSlidingCooldownLock(db, cooldownKey);
+    },
+    markBillingUncertainAndKeepDailySlot: async () => {
+      const stampIso = new Date().toISOString();
+      // Conservatively retain `dailyKey` reservation so total potentially-billed calls never exceed `DAILY_LIVE_VLM_CAP`,
+      // record in `vlm:uncertain:YYYY-MM-DD`, and release only the per-image 30s cooldown lock so user can retry if cap remains.
+      await incrementDiagnosticCounter(db, uncertainKey, stampIso);
+      await releaseSlidingCooldownLock(db, cooldownKey);
+    },
+    markConfirmedSuccess: async () => {
+      const stampIso = new Date().toISOString();
+      await incrementDiagnosticCounter(db, confirmedKey, stampIso);
     },
   };
 }
@@ -484,12 +587,16 @@ export async function analyzeGarmentForUser(
   });
 
   const cachedSpecs = existing ? safeParseStoredSpecs(existing.parsedSpecsJson) : null;
+  const expectedModel = resolveConfiguredVlmModel(effectiveProvider);
 
   if (existing && existing.userId === userId && !forceRefresh) {
-    const shouldUpgradeFromMockToLive =
-      cachedSpecs?.analyzerMeta.provider === 'mock' && effectiveProvider !== 'mock';
+    const cacheContextMatches =
+      cachedSpecs !== null &&
+      cachedSpecs.analyzerMeta.provider === effectiveProvider &&
+      cachedSpecs.analyzerMeta.model === expectedModel &&
+      cachedSpecs.analyzerMeta.parserVersion === VLM_SPECS_PARSER_VERSION;
 
-    if (cachedSpecs && !shouldUpgradeFromMockToLive) {
+    if (cachedSpecs && cacheContextMatches) {
       const metadataPatch: { platformTag?: string | null; priceCny?: number | null } = {};
       if (platformTag !== undefined && platformTag !== existing.platformTag) {
         metadataPatch.platformTag = platformTag;
@@ -542,13 +649,16 @@ export async function analyzeGarmentForUser(
       fetchImpl: options.fetchImpl,
       timeoutMs: options.timeoutMs,
     });
+    if (reservation) {
+      await reservation.markConfirmedSuccess();
+    }
   } catch (err) {
-    if (
-      reservation &&
-      err instanceof VlmAnalyzerError &&
-      RETRIABLE_UNBILLED_CODES.has(err.code)
-    ) {
-      await reservation.rollback();
+    if (reservation) {
+      if (err instanceof VlmAnalyzerError && CLEARLY_UNBILLED_ERROR_CODES.has(err.code)) {
+        await reservation.rollbackAllUnbilled();
+      } else {
+        await reservation.markBillingUncertainAndKeepDailySlot();
+      }
     }
     throw err;
   }

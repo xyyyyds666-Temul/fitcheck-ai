@@ -1,26 +1,28 @@
 import { NextResponse } from 'next/server';
-import { requireApiUser } from '@/lib/auth';
+import { SESSION_COOKIE_NAME, requireApiUser } from '@/lib/auth';
 import {
   ProfileValidationError,
   assertAllowedTopLevelKeys,
   destroyUserAccountCompletely,
 } from '@/lib/profile';
 import { readBoundedJsonBody, verifySameOriginMutation } from '@/lib/security';
-import { SESSION_COOKIE_NAME } from '@/lib/auth';
 
 export async function POST(request: Request) {
   const csrfDenied = verifySameOriginMutation(request, { requireJsonContentType: true });
   if (csrfDenied) return csrfDenied;
 
-  const auth = await requireApiUser();
+  const auth = await requireApiUser(request);
   if (auth.response) return auth.response;
 
   const parsed = await readBoundedJsonBody(request);
   if (!parsed.ok) return parsed.response;
 
   try {
-    assertAllowedTopLevelKeys(parsed.data, ['confirmText']);
-    const result = await destroyUserAccountCompletely(auth.user.id, parsed.data.confirmText);
+    assertAllowedTopLevelKeys(parsed.data, ['confirmText', 'expectedUserId']);
+    const result = await destroyUserAccountCompletely(auth.user.id, parsed.data.confirmText, {
+      expectedUserId: parsed.data.expectedUserId,
+      requireExpectedUserId: true,
+    });
     const response = NextResponse.json({ ok: true, ...result }, { status: 200 });
     response.cookies.set(SESSION_COOKIE_NAME, '', {
       httpOnly: true,
