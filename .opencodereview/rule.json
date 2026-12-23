@@ -1,0 +1,34 @@
+{
+  "rules": [
+    {
+      "path": "tests/**",
+      "rule": "测试必须包含真实严格断言，完整覆盖正常、异常、边界与跨 userId 越权拒绝场景；外部多模态与试穿生图 API 在单测中必须 mock；涉及数据库的测试统一使用 tests/helpers/test-db.mts 的 createIsolatedTestDatabase 独立临时库；严禁删除、跳过或放宽已有断言来凑绿。",
+      "merge_system_rule": true
+    },
+    {
+      "path": "prisma/**",
+      "rule": "Schema 与迁移脚本必须保持向后兼容（优先只加不删，破坏性变更须分步确认），且迁移 DDL 必须与 schema.prisma 的字段、默认值、索引及外键级联严格一致；所有用户业务表必须包含 userId 隔离字段与级联删除（LiveUsageCounter 除外，须保持无外键防注销刷免费实模额度）；严禁在迁移中硬编码真实用户数据或密钥。",
+      "merge_system_rule": true
+    },
+    {
+      "path": "src/app/api/**",
+      "rule": "除免登录白名单接口（/api/health、/api/auth/register、/api/auth/login、/api/auth/logout）外，所有接口必须通过 requireApiUser 鉴权并严格以服务端 auth.user.id 过滤数据（防 IDOR 越权，严禁信任请求体中的 userId）；所有写接口（POST/PUT/PATCH/DELETE）必须调用 verifySameOriginMutation 防 CSRF，其中所有接收 JSON 请求体的写接口必须用 readBoundedJsonBody 限制请求体体积；严禁将用户图片写入磁盘/对象存储/数据库二进制列；日志与错误响应严禁泄露密码、Session Token、服务端密钥或用户 byokApiKey。",
+      "merge_system_rule": true
+    },
+    {
+      "path": "src/lib/providers/**",
+      "rule": "外部多模态与试穿 API 调用必须配置明确超时（AbortSignal）并严格校验上游返回结构；未显式开启实模时必须安全回退至 mock 模式防误烧钱；任何异常信息、日志或持久化 JSON 严禁携带服务端 API Key 或用户透传的 byokApiKey。",
+      "merge_system_rule": true
+    },
+    {
+      "path": "src/lib/**",
+      "rule": "免费试穿额度扣减与全局日上限（DAILY_LIVE_VLM_CAP / DAILY_LIVE_TRYON_CAP）必须采用单条条件 SQL 原子更新或数据库事务（防并发 TOCTOU 超扣，上游计费不确定时保守保留日上限槽位）；本地隐私模块必须保证 L2 遮脸不可逆、L3 原图与试穿成片仅存浏览器 IndexedDB 且降级/销毁闭环零残留；异常不得被静默吞掉导致状态不一致。",
+      "merge_system_rule": true
+    },
+    {
+      "path": "**/*.{ts,tsx,mts}",
+      "rule": "保持严格 TypeScript 类型安全，禁止用 any 绕过外部输入校验；前后端交互必须与 docs/API.md 及 产品方案与技术架构.md 契约一致；严禁引入未确认的第三方依赖或泄露真实密钥。",
+      "merge_system_rule": true
+    }
+  ]
+}

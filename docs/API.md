@@ -1,0 +1,272 @@
+# FitCheck AI — 接口契约锚点（API Contract）
+
+> **契约纪律**：
+> 1. 本文档是前后端与跨会话开发的唯一接口契约锚点（对应 [产品方案与技术架构.md](../产品方案与技术架构.md) 与 [schema.prisma](../prisma/schema.prisma)）。
+> 2. **已落地接口（Day 1~3 + `/api/health`）** 字段已按现有真实实现校准冻结，严禁私自改名或删除字段；如需向后兼容扩展字段，必须先更新本文档并经用户确认。
+> 3. **待落地接口（Day 4~6）** 在对应阶段施工前以此契约为准；若实现中发现需调整字段，必须先停下提出变更、更新本文档并获用户点头后再改代码。
+
+---
+
+## 全局通用约定
+
+- **认证机制**：除免登录白名单接口（`GET /api/health`、`POST /api/auth/register`、`POST /api/auth/login`、`POST /api/auth/logout`）外，其余 `/api/*` 接口均通过 `requireApiUser` 校验 HttpOnly Cookie（`fitcheck_session`）。未登录统一返回 `401`：
+  ```json
+  { "error": "UNAUTHORIZED", "message": "请先登录个人账号后再使用该功能" }
+  ```
+- **数据隔离红线（C 档安全项）**：所有读写查询必须以服务端会话解析出的 `auth.user.id` 为准过滤，严禁信任前端传入的 `userId`（仅 `POST /api/auth/destroy` 额外核对 `expectedUserId === auth.user.id` 做防跨标签页串号二次确认）。
+- **CSRF 与请求体保护**：
+  - 所有状态修改接口（`POST` / `PUT` / `PATCH` / `DELETE`）均调用 `verifySameOriginMutation` 校验同源 `Origin` / `Referer` / `Sec-Fetch-Site`（不通过返回 `403 FORBIDDEN_CROSS_ORIGIN | ORIGIN_MISMATCH | REFERER_MISMATCH | INVALID_ORIGIN | INVALID_REFERER | ORIGIN_RESOLUTION_FAILED | MISSING_ORIGIN_PROOF`）；开启 `requireJsonContentType: true` 的接口在 `Content-Type` 非 `application/json` 时返回 `415 UNSUPPORTED_MEDIA_TYPE`。
+  - 所有**接收 JSON 请求体**的写接口均调用 `readBoundedJsonBody` 流式限制体积（默认 `32KB`，注册/登录 `16KB`，识衣 `6MB`；超限返回 `413 PAYLOAD_TOO_LARGE`，非法/空 JSON 返回 `400 INVALID_JSON | INVALID_PAYLOAD | READ_BODY_FAILED`）。无请求体的写接口（`POST /api/auth/logout`、`DELETE /api/profile/wardrobe/[id]`、`DELETE /api/analyze`）不调用 `readBoundedJsonBody`。
+- **统一错误响应结构**：
+  ```json
+  { "error": "<UPPER_SNAKE_ERROR_CODE>", "message": "<面向用户的中文可读提示>" }
+  ```
+- **隐私零落盘红线**：图片 Data URL 仅在请求内存中解析/校验/转发推理，服务端严禁写入磁盘文件、云端对象存储或数据库列（数据库仅存 `imageSha256`、结构化参数 JSON 与对应浏览器 `IndexedDB` 的 `localImageKey`）。
+
+---
+
+## 一、系统探活接口（已落地）
+
+### `GET /api/health`（免登录）
+- **用途**：本地启动自检、CI 冒烟与部署平台存活探针。
+- **响应 `200`**（`Cache-Control: no-store, max-age=0`）：
+  ```json
+  {
+    "status": "ok",
+    "service": "fitcheck-ai",
+    "timestamp": "2026-12-24T00:00:00.000Z"
+  }
+  ```
+
+---
+
+## 二、认证与隐私销毁接口（Day 1~2 已落地，契约冻结）
+
+### 公共类型 `PublicUser` & `QuotaSummary`
+```json
+{
+  "PublicUser": {
+    "id": "cuid",
+    "username": "alice",
+    "email": "alice@example.com",
+    "freeTryOnCredits": 3,
+    "privacyMode": "L1_PRESET | L2_BLUR_FACE | L3_FULL_LOCAL",
+    "createdAt": "2026-12-24T00:00:00.000Z",
+    "hasBodyProfile": true,
+    "wardrobeCount": 4
+  },
+  "QuotaSummary": {
+    "userId": "cuid",
+    "freeTryOnCreditsRemaining": 3,
+    "freeAnalysisUnlimited": true,
+    "byokSupported": true,
+    "vlmProvider": "mock | zhipu | dashscope",
+    "tryOnProvider": "mock | dashscope | volcengine",
+    "dailyLiveTryOnCap": 30
+  }
+}
+```
+
+### `POST /api/auth/register`（免登录，同源 JSON ≤ 16KB）
+- **请求体**：`{ "username": string, "email": string, "password": string }`
+- **成功 `201`**：`{ "user": PublicUser }`，同时通过 `Set-Cookie` 写入 HttpOnly `fitcheck_session`。
+- **错误**：`400 REGISTER_REJECTED`（用户名/邮箱/密码格式不合法）、`409 REGISTER_REJECTED`（预检发现用户名或邮箱已存在）、`409 REGISTER_CONFLICT`（底层并发唯一索引冲突 `P2002`）。
+
+### `POST /api/auth/login`（免登录，同源 JSON ≤ 16KB）
+- **请求体**：`{ "identifier": string, "password": string }`（支持用户名或邮箱登录）
+- **成功 `200`**：`{ "user": PublicUser }`，同时写入 `fitcheck_session` Cookie。
+- **错误**：`400/401 LOGIN_REJECTED`。
+
+### `POST /api/auth/logout`（免登录鉴权，同源请求，无 JSON 请求体）
+- **行为**：无需有效会话即可调用；若携带 Cookie 则尽力吊销对应 `Session` 记录，并始终下发 `maxAge: 0` 清除客户端 `fitcheck_session` Cookie（确保会话已过期时前端仍能正常登出跳转）。
+- **成功 `200`**：`{ "ok": true }`。
+
+### `GET /api/auth/me`（需登录）
+- **成功 `200`**（`Cache-Control: no-store, max-age=0`）：`{ "user": PublicUser, "quota": QuotaSummary }`。
+
+### `POST /api/auth/destroy`（需登录，同源 JSON ≤ 32KB）
+- **请求体**（严格白名单键 `confirmText`、`expectedUserId`）：
+  ```json
+  { "confirmText": "DESTROY", "expectedUserId": "<当前登录 user.id>" }
+  ```
+- **成功 `200`**：`{ "ok": true, "destroyedUserId": string }`，事务级删除 `Session`、`TryOnLook`、`GarmentAnalysis`、`WardrobeItem`、`BodyProfile` 与 `User` 记录并清除 Cookie（注：不重置 `LiveUsageCounter` 单向哈希公共额度计数，防止删号重注刷免费实模额度）。
+- **错误**：`400 DESTROY_REJECTED`（`confirmText` 不等于 `"DESTROY"` 或缺少 `expectedUserId`）、`409 DESTROY_REJECTED`（`expectedUserId` 与当前会话 `user.id` 不一致，防跨标签页误删）、`404 DESTROY_REJECTED`。
+
+### `GET /api/quota`（需登录）
+- **成功 `200`**：`{ "quota": QuotaSummary }`。
+
+---
+
+## 三、个人长期记忆库接口（Day 2 已落地，契约冻结）
+
+### `GET /api/profile`（需登录）
+- **成功 `200`**：`{ "snapshot": UserMemorySnapshot }`，其中：
+  - `snapshot` 顶层字段为 `userId`、`username`、`email`、`privacyMode`、`freeTryOnCredits`、`bodyProfile`（未建档时为 `null`）、`wardrobeItems`；
+  - `styleMemory`（`{ "liked": string[], "avoid": string[] }`）、`presetAvatarId`、`presetAvatarLocked` 位于 `snapshot.bodyProfile` 对象内部。
+
+### `PUT /api/profile`（需登录，同源 JSON ≤ 32KB）
+- **用途**：创建或更新 `BodyProfile`（`heightCm`、`weightKg` 必填；`chestCm`、`waistCm`、`hipCm`、`shoulderCm`、`bodyShape`、`skinTone`、`presetAvatarId`、`privacyMode`、`styleMemory` 选填；严禁包含任何原始图片字段）。
+- **成功 `200`**：`{ "ok": true, "snapshot": UserMemorySnapshot }`。
+- **错误**：`400/404 VALIDATION_ERROR`。
+
+### `PATCH /api/profile`（需登录，同源 JSON ≤ 32KB）
+- **用途**：更新隐私档位（`privacyMode` **必传**：`L1_PRESET | L2_BLUR_FACE | L3_FULL_LOCAL`），可选同时传入 `presetAvatarId`（传有效素体 ID 锁定素体，传 `null` 或 `""` 恢复按身材自动推荐）。
+- **成功 `200`**：
+  ```json
+  {
+    "ok": true,
+    "privacyMode": "L1_PRESET",
+    "presetAvatarId": "female-standard-m (若用户尚未创建 BodyProfile 则为 null)",
+    "presetAvatarLocked": false,
+    "presetPersisted": true
+  }
+  ```
+- **错误**：`400/404 VALIDATION_ERROR`。
+
+### `GET /api/profile/wardrobe` & `POST /api/profile/wardrobe`（需登录）
+- `GET` 成功 `200`：`{ "items": SerializedWardrobeItem[] }`
+- `POST`（同源 JSON ≤ 32KB）请求体：`{ "name": string, "category": "top"|"bottom"|"outerwear"|"dress"|"accessory", "color": string, "fitStyle": string, "season"?: string | null, "summaryText"?: string | null }`（单用户上限 50 件）
+- `POST` 成功 `201`：`{ "ok": true, "item": SerializedWardrobeItem }`。
+
+### `DELETE /api/profile/wardrobe/[id]`（需登录，同源请求，无 JSON 请求体）
+- **成功 `200`**：`{ "ok": true, "deletedId": string }`（严格按 `{ id, userId }` 删除，ID 非法返回 `400 DELETE_WARDROBE_ERROR`，越权或不存在返回 `404 DELETE_WARDROBE_ERROR`）。
+
+---
+
+## 四、跨平台截图识衣与毒舌体检接口（Day 3 已落地，Day 4 向后兼容升级）
+
+### `GET /api/analyze?limit=16`（需登录）
+- **成功 `200`**（`Cache-Control: no-store, max-age=0`）：`{ "analyses": SerializedGarmentAnalysis[] }`（`limit` 自动钳制在 `1..50`，仅返回当前登录用户记录，按创建时间倒序）。
+
+### `POST /api/analyze`（需登录，同源 JSON ≤ 6MB）
+- **请求体**（严格白名单字段，未知字段返回 `400 UNEXPECTED_FIELD`）：
+  ```json
+  {
+    "garmentImageDataUrl": "data:image/jpeg;base64,...",
+    "sizeChartImageDataUrl": "data:image/png;base64,... (可选，跳过传 null 或省略)",
+    "platformTag": "淘宝 | 拼多多 | 小红书 | 抖音 | 京东 | 其他 (可选，≤24字符)",
+    "priceCny": 199.0,
+    "clientHintColor": "浅蓝 (可选)",
+    "forceRefresh": false,
+    "byokApiKey": "可选，用户自备智谱/百炼 Key，仅当次内存转发绝不落库",
+    "byokProvider": "zhipu | dashscope (可选，传此项必须同时提供有效 byokApiKey)"
+  }
+  ```
+- **成功 `200`**（保留 Day 3 既有全部必选字段，`dimensionChecks` / `proportionNote` / `wardrobeMatchSuggestions` / `styleMemoryHits` 为 Day 4 `fit-engine` 待扩展可选字段）：
+  ```json
+  {
+    "ok": true,
+    "cacheHit": false,
+    "analysis": {
+      "id": "cuid",
+      "userId": "cuid",
+      "imageSha256": "64-hex",
+      "title": "高腰直筒牛仔裤",
+      "platformTag": "淘宝",
+      "priceCny": 159,
+      "category": "bottom",
+      "parsedSpecs": { "...Day 3 已冻结 ParsedGarmentSpecs 结构..." },
+      "fitReport": {
+        "schemaVersion": 1,
+        "stage": "day3_specs_ready | day4_evaluated",
+        "recommendedSize": "M",
+        "summaryHeadline": "一句话结论",
+        "roastWarnings": ["毒舌避雷提醒 1"],
+        "sizeChartReady": true,
+        "isSimulatedData": true,
+        "dimensionChecks": [
+          {
+            "dimension": "waist | hip | chest | shoulder | length",
+            "label": "腰围",
+            "bodyCm": 68,
+            "garmentCm": 72,
+            "easeCm": 4,
+            "verdict": "fit | tight | loose | risky",
+            "note": "腰围余量 +4cm 贴合舒适"
+          }
+        ],
+        "proportionNote": "裤长 102cm 在 160cm 身高上预计盖过脚面",
+        "wardrobeMatchSuggestions": ["可搭配你衣橱里的白色修身针织短上衣"],
+        "styleMemoryHits": ["命中你避雷的『高比例聚酯纤维易闷汗』"]
+      },
+      "wardrobeScore": 84,
+      "createdAt": "2026-12-24T00:00:00.000Z"
+    }
+  }
+  ```
+- **错误**：
+  - `400`：`UNEXPECTED_FIELD`、`INVALID_IMAGE_DATA`、`INVALID_DATA_URL`、`UNSUPPORTED_IMAGE_MIME`、`CORRUPT_BASE64`、`IMAGE_TOO_SMALL`、`INVALID_IMAGE_MAGIC`、`IMAGE_MIME_MISMATCH`、`UNSAFE_IMAGE_DIMENSIONS`、`INVALID_PLATFORM_TAG`、`INVALID_PRICE`、`INVALID_BYOK_KEY`、`INVALID_BYOK_PROVIDER`、`BYOK_KEY_REQUIRED_FOR_OVERRIDE`、`INVALID_JSON`、`INVALID_PAYLOAD`、`READ_BODY_FAILED`；
+  - `401`：`UNAUTHORIZED`（未登录）或 `UPSTREAM_AUTH_FAILED`（实模/BYOK 密钥被上游拒绝）；
+  - `403`：CSRF 同源校验拒绝；
+  - `413`：`PAYLOAD_TOO_LARGE`（请求体超 6MB）或 `IMAGE_TOO_LARGE`（单张图片超 2MB 上限）；
+  - `415`：`UNSUPPORTED_MEDIA_TYPE`；
+  - `429`：`LIVE_VLM_REFRESH_COOLDOWN`、`LIVE_VLM_RATE_LIMITED`、`LIVE_VLM_DAILY_CAP_REACHED`、`UPSTREAM_RATE_LIMITED`；
+  - `502 / 503 / 504`：`MISSING_VLM_API_KEY`（`503`）、`UPSTREAM_HTTP_ERROR` / `UPSTREAM_INVALID_JSON_BODY` / `UPSTREAM_EMPTY_RESPONSE` / `UPSTREAM_EMPTY_CHOICES` / `UPSTREAM_EMPTY_CONTENT` / `UPSTREAM_PARSE_ERROR` / `UPSTREAM_EMPTY_SPECS` / `UPSTREAM_NETWORK_ERROR`（`502`）、`UPSTREAM_TIMEOUT` / `UPSTREAM_BODY_TIMEOUT`（`504`）。
+
+### `DELETE /api/analyze?id=<analysisId>`（需登录，同源请求，无 JSON 请求体）
+- **成功 `200`**：`{ "ok": true }`。
+- **错误**：`400 INVALID_ANALYSIS_ID`（缺失或超长 ID）、`404 ANALYSIS_NOT_FOUND`（不存在或非本人记录）。
+
+---
+
+## 五、按需试穿生图与槽位叠穿接口（Day 5 待落地契约）
+
+### `POST /api/tryon`（需登录，同源 JSON ≤ 10MB）
+- **防漂移原则**：前端每次提交的人物底座必须是 **原始人物底座**（L1 预置素体 / L2 本地遮脸底座 / L3 本地真人全身底座），结合当前激活槽位单品一次性合成，**禁止把上一轮试穿结果图作为人物底座二次送模**。
+- **请求体（白名单字段）**：
+  ```json
+  {
+    "avatarSource": "L1_PRESET | L2_BLUR_FACE | L3_FULL_LOCAL",
+    "presetAvatarId": "female-standard-m (当 L1_PRESET 时必传)",
+    "avatarImageDataUrl": "data:image/jpeg;base64,... (当 L2/L3 时必传，推理完即焚)",
+    "slots": {
+      "top": { "analysisId": "可选", "imageDataUrl": "data:image/...", "label": "白色针织衫" },
+      "bottom": { "analysisId": "可选", "imageDataUrl": "data:image/...", "label": "高腰直筒裤" },
+      "outerwear": null,
+      "accessory": null
+    },
+    "byokApiKey": "可选，免费额度用尽或自愿走个人百炼/火山 Key 时透传",
+    "byokProvider": "dashscope | volcengine (可选，需配对 byokApiKey)"
+  }
+  ```
+- **额度与防刷规则**：
+  - 消耗平台赠送额度时：必须通过单条条件 SQL 原子扣减 `User.freeTryOnCredits`（`WHERE id = ? AND freeTryOnCredits > 0`）并校验实模 `DAILY_LIVE_TRYON_CAP` 成功后才发起调用；明确未计费错误回滚额度，额度为 `0` 且无 `byokApiKey` 时返回 `402/403 FREE_TRYON_CREDITS_EXHAUSTED`。
+- **成功 `200`**（返回生成图片 Data URL 供浏览器直接写入本地 `IndexedDB`，服务端零落盘）：
+  ```json
+  {
+    "ok": true,
+    "resultImageDataUrl": "data:image/png;base64,...",
+    "provider": "mock | dashscope | volcengine",
+    "usedByok": false,
+    "freeTryOnCreditsRemaining": 2,
+    "accessoryTip": "全身视角下细小耳环/项链建议切半身特写展示（当含细小配饰时返回）"
+  }
+  ```
+
+---
+
+## 六、试穿保存、跨平台 PK 与收藏反哺记忆接口（Day 6 待落地契约）
+
+### `GET /api/looks?pkGroupName=<可选>&onlyFavorites=<true|false>`（需登录）
+- **成功 `200`**：`{ "looks": SerializedTryOnLook[] }`（仅含元数据与 `localImageKey`，前端凭 `localImageKey` 从本机 `IndexedDB` 读取成片渲染）。
+
+### `POST /api/looks`（需登录，同源 JSON ≤ 64KB，严禁上传成片二进制）
+- **请求体**：
+  ```json
+  {
+    "title": "淘宝复古直筒裤套装",
+    "localImageKey": "tryon:cuid-or-uuid",
+    "slots": { "...槽位摘要与关联 analysisId（不含图片 Base64）..." },
+    "platformTag": "淘宝",
+    "priceCny": 159,
+    "pkGroupName": "春装通勤裤对比"
+  }
+  ```
+- **成功 `201`**：`{ "ok": true, "look": SerializedTryOnLook }`。
+
+### `PATCH /api/looks/[id]`（需登录，同源 JSON ≤ 32KB）
+- **用途**：切换「❤️ 收藏（`isFavorite`）」、标记「淘汰避雷（`verdict: "favorite" | "eliminate"`）」或更新 `pkGroupName`；当触发收藏/淘汰时，自动提炼关联单品的版型/材质标签写回当前用户 `BodyProfile.styleMemoryJson`。
+- **成功 `200`**：`{ "ok": true, "look": SerializedTryOnLook, "updatedStyleMemory": { "liked": [...], "avoid": [...] } }`。
+
+### `DELETE /api/looks/[id]`（需登录，同源请求，无 JSON 请求体）
+- **成功 `200`**：`{ "ok": true, "deletedId": string, "localImageKey": string }`（前端同步删除本机 `IndexedDB` 对应 `localImageKey` 成片）。
