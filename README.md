@@ -15,9 +15,11 @@
 # 1. 复制环境变量配置（默认运行零费用 Mock 引擎）
 cp .env.example .env
 
-# 2. 安装依赖并初始化本地 SQLite 数据库
+# 2. 安装依赖并初始化本地 SQLite 数据库（基于 Prisma 迁移脚本）
 npm install
-npm run db:push
+npx prisma migrate deploy
+# 注：若你本地已有早期通过 `npm run db:push` 创建过的 prisma/dev.db，
+# 首次接入迁移历史时执行一次 `npx prisma migrate resolve --applied 0001_init` 即可无损对齐，不会清空本地数据。
 
 # 3. 启动开发服务器
 npm run dev

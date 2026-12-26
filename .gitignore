@@ -22,6 +22,12 @@ tests/*.db-journal
 .env.*
 !.env.example
 
+# Cross-review & evaluation runtime outputs
+.ocr/
+evals/results/
+evals/*.db
+evals/*.db-journal
+
 # Misc & temp
 .tmp*
 *.tsbuildinfo
