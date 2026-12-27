@@ -651,6 +651,27 @@ export function GarmentAnalyzerWorkbench({
         const filtered = prev.filter(item => item.id !== savedAnalysis.id);
         return [savedAnalysis, ...filtered].slice(0, 20);
       });
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('fitcheck:analyses-updated', {
+            detail: {
+              action: 'upsert',
+              analysis: {
+                id: savedAnalysis.id,
+                title:
+                  savedAnalysis.title ||
+                  savedAnalysis.parsedSpecs?.garmentName ||
+                  '未命名商品',
+                category: savedAnalysis.category,
+                platformTag: savedAnalysis.platformTag,
+                priceCny: savedAnalysis.priceCny,
+                recommendedSize: savedAnalysis.fitReport?.recommendedSize ?? null,
+                wardrobeScore: savedAnalysis.wardrobeScore,
+              },
+            },
+          }),
+        );
+      }
       resetOptionalMetadataDraft();
 
       const isSimulatedEngine = savedAnalysis.parsedSpecs.analyzerMeta.provider === 'mock';
@@ -714,6 +735,13 @@ export function GarmentAnalyzerWorkbench({
 
       setAnalyses(prev => prev.filter(item => item.id !== itemId));
       setLastCacheHitId(prev => (prev === itemId ? null : prev));
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('fitcheck:analyses-updated', {
+            detail: { action: 'delete', id: itemId },
+          }),
+        );
+      }
     } catch {
       if (!unmountedRef.current) {
         setErrorMsg('网络异常，删除识衣记录未成功');

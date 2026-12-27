@@ -143,6 +143,15 @@ export default async function HomePage() {
         initialDailyRemaining={quota.dailyFreeTryOnRemaining}
         dailyFreeLimit={quota.dailyFreeTryOnLimit}
         defaultTryOnProvider={quota.tryOnProvider}
+        recentAnalyses={initialAnalyses.map((a) => ({
+          id: a.id,
+          title: a.title || a.parsedSpecs?.garmentName || '未命名商品',
+          category: a.category,
+          platformTag: a.platformTag,
+          priceCny: a.priceCny,
+          recommendedSize: a.fitReport?.recommendedSize ?? null,
+          wardrobeScore: a.wardrobeScore,
+        }))}
       />
     </div>
   );

@@ -104,9 +104,9 @@ export function Navbar({ user }: NavbarProps) {
             <Link href="/profile" className="transition hover:text-zinc-950">
               身材与衣橱记忆
             </Link>
-            <span className="hidden cursor-not-allowed text-zinc-400 md:inline" title="Day 6 开放">
+            <Link href="/compare" className="transition hover:text-zinc-950">
               跨平台 PK 擂台
-            </span>
+            </Link>
           </nav>
         </div>
 
