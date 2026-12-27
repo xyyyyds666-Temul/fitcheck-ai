@@ -44,6 +44,7 @@ import {
 
 interface ProfileMemoryClientProps {
   initialSnapshot: UserMemorySnapshot;
+  initialDailyCredits?: number | null;
 }
 
 interface QuickWardrobeTemplate {
@@ -184,7 +185,10 @@ interface StagedL2AvatarDraft {
   meta: LocalAvatarUiMeta;
 }
 
-export function ProfileMemoryClient({ initialSnapshot }: ProfileMemoryClientProps) {
+export function ProfileMemoryClient({
+  initialSnapshot,
+  initialDailyCredits = null,
+}: ProfileMemoryClientProps) {
   const router = useRouter();
   const uid = useId();
 
@@ -1264,7 +1268,7 @@ export function ProfileMemoryClient({ initialSnapshot }: ProfileMemoryClientProp
               已录常穿衣橱：<strong className="text-zinc-950">{wardrobeItems.length}</strong> 件
             </div>
             <div className="mt-0.5">
-              剩余免费试穿：<strong className="text-orange-700">{initialSnapshot.freeTryOnCredits}</strong> 次
+              今日免费试穿：<strong className="text-orange-700">{initialDailyCredits ?? '--'}</strong> 次
             </div>
           </div>
         </div>
