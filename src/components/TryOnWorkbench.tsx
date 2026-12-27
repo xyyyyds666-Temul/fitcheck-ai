@@ -100,6 +100,57 @@ export function TryOnWorkbench({
   defaultPresetAvatarId = 'female-standard-m',
   recentAnalyses = [],
 }: TryOnWorkbenchProps) {
+  const [analysesOptions, setAnalysesOptions] =
+    useState<RecentAnalysisOption[]>(recentAnalyses);
+
+  useEffect(() => {
+    setAnalysesOptions(recentAnalyses);
+  }, [recentAnalyses]);
+
+  // Keep linked-analysis dropdown live with same-page GarmentAnalyzerWorkbench add/delete actions.
+  useEffect(() => {
+    function onAnalysesUpdated(e: Event) {
+      const detail = (
+        e as CustomEvent<
+          | { action: 'upsert'; analysis: RecentAnalysisOption }
+          | { action: 'delete'; id: string }
+        >
+      ).detail;
+      if (!detail) return;
+      if (detail.action === 'upsert') {
+        setAnalysesOptions((prev) =>
+          [detail.analysis, ...prev.filter((a) => a.id !== detail.analysis.id)].slice(0, 20),
+        );
+      } else if (detail.action === 'delete') {
+        setAnalysesOptions((prev) => prev.filter((a) => a.id !== detail.id));
+        setSlots((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const key of TRYON_SLOT_KEYS) {
+            if (next[key]?.analysisId === detail.id) {
+              next[key] = { ...next[key]!, analysisId: null };
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+        setCurrentResultSlotsSnapshot((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const [k, v] of Object.entries(next)) {
+            if (v?.analysisId === detail.id) {
+              next[k] = { ...v, analysisId: null };
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      }
+    }
+    window.addEventListener('fitcheck:analyses-updated', onAnalysesUpdated);
+    return () => window.removeEventListener('fitcheck:analyses-updated', onAnalysesUpdated);
+  }, []);
+
   const [avatarSource, setAvatarSource] = useState<TryOnAvatarSource>('L1_PRESET');
   const [presetAvatarId, setPresetAvatarId] = useState<string>(defaultPresetAvatarId);
   const [customAvatarDataUrl, setCustomAvatarDataUrl] = useState<string | null>(null);
@@ -357,7 +408,7 @@ export function TryOnWorkbench({
       .map((s) => s.analysisId)
       .filter((id): id is string => Boolean(id));
     const firstLinked = linkedIds
-      .map((id) => recentAnalyses.find((a) => a.id === id))
+      .map((id) => analysesOptions.find((a) => a.id === id))
       .find(Boolean);
 
     setSaveTitle(currentResultDefaultTitle || '我的试穿搭配');
@@ -507,14 +558,20 @@ export function TryOnWorkbench({
       const rawName = file.name.replace(/\.[^.]+$/, '').trim();
       const isGenericClipboardName = /^(image|pasted-screenshot|blob)$/i.test(rawName);
       const fallbackLabel = isGenericClipboardName ? '' : rawName.slice(0, 24);
-      setSlots((prev) => ({
-        ...prev,
-        [slot]: {
-          label: prev[slot]?.label || fallbackLabel,
-          imageDataUrl: processed.dataUrl,
-          analysisId: null,
-        },
-      }));
+      setSlots((prev) => {
+        const cur = prev[slot];
+        // Preserve a pre-selected analysisId when uploading the first image into an empty slot.
+        // Only clear it when replacing an existing garment image so stale associations don't linger.
+        const preserveAnalysisId = !cur?.imageDataUrl ? (cur?.analysisId ?? null) : null;
+        return {
+          ...prev,
+          [slot]: {
+            label: cur?.label || fallbackLabel,
+            imageDataUrl: processed.dataUrl,
+            analysisId: preserveAnalysisId,
+          },
+        };
+      });
     } catch {
       setErrorMessage(`${TRYON_SLOT_LABELS[slot]}图片读取失败，请换一张截图重试。`);
     }
@@ -1114,13 +1171,13 @@ export function TryOnWorkbench({
                           placeholder={`备注名称（可选）`}
                           className="w-full rounded-md border border-zinc-200 bg-white px-2 py-1 text-[11px] text-zinc-800"
                         />
-                        {recentAnalyses.length > 0 ? (
+                        {analysesOptions.length > 0 ? (
                           <select
                             value={item?.analysisId ?? ''}
                             onChange={(e) => {
                               const nextId = e.target.value || null;
                               const matched = nextId
-                                ? recentAnalyses.find((a) => a.id === nextId)
+                                ? analysesOptions.find((a) => a.id === nextId)
                                 : null;
                               setSlots((prev) => {
                                 const cur = prev[slot];
@@ -1142,7 +1199,7 @@ export function TryOnWorkbench({
                             className="w-full rounded-md border border-zinc-200 bg-white px-1.5 py-1 text-[10px] text-zinc-700"
                           >
                             <option value="">关联体检记录（选填，用于 PK 与记忆）</option>
-                            {recentAnalyses.map((a) => (
+                            {analysesOptions.map((a) => (
                               <option key={a.id} value={a.id}>
                                 {a.title}
                                 {a.recommendedSize ? ` · ${a.recommendedSize}` : ''}
