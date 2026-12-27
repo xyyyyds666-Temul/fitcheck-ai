@@ -1,0 +1,1392 @@
+'use client';
+
+import { type ClipboardEvent, type DragEvent, useEffect, useRef, useState } from 'react';
+import {
+  ACCOUNT_LIFECYCLE_CHANNEL,
+  type AccountLifecycleMessage,
+  deleteLocalTryOnResult,
+  listLocalTryOnResults,
+  saveLocalTryOnResult,
+} from '@/lib/idb-media';
+import {
+  processLocalAvatarImage,
+  processLocalGarmentScreenshot,
+} from '@/lib/image-privacy';
+import {
+  LOCAL_FALLBACK_WATERMARK_TEXT,
+  renderLocalFallbackPreviewDataUrl,
+} from '@/lib/local-tryon-preview';
+import { PRESET_AVATARS, getPresetAvatarById } from '@/lib/preset-avatars';
+import type { TryOnProviderKind } from '@/lib/quota';
+import {
+  type LiveTryOnProviderKind,
+  TRYON_PROVIDER_KEY_GUIDES,
+  TRYON_SLOT_KEYS,
+  TRYON_SLOT_LABELS,
+  type TryOnAvatarSource,
+  type TryOnSlotKey,
+  computeTryOnSignature,
+  formatAccessoryTipIfNeeded,
+} from '@/lib/tryon-shared';
+
+interface SlotStateItem {
+  label: string;
+  imageDataUrl: string | null;
+  analysisId: string | null;
+}
+
+export interface TryOnWorkbenchProps {
+  userId: string;
+  initialDailyRemaining: number;
+  dailyFreeLimit: number;
+  defaultTryOnProvider: TryOnProviderKind;
+  defaultPresetAvatarId?: string;
+}
+
+interface HistoryGalleryItem {
+  key: string;
+  signature: string | null;
+  imageUrl: string;
+  providerLabel: string;
+  usedByok: boolean;
+  slotSummary: string;
+  accessoryTip: string | null;
+  updatedAt: string;
+}
+
+async function dataUrlToBlob(dataUrl: string): Promise<Blob> {
+  const res = await fetch(dataUrl);
+  return res.blob();
+}
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result);
+      else reject(new Error('READ_BLOB_FAILED'));
+    };
+    reader.onerror = () => reject(new Error('READ_BLOB_FAILED'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+const EMPTY_SLOTS: Record<TryOnSlotKey, SlotStateItem | null> = {
+  top: null,
+  bottom: null,
+  outerwear: null,
+  accessory: null,
+};
+
+export function TryOnWorkbench({
+  userId,
+  initialDailyRemaining,
+  dailyFreeLimit,
+  defaultTryOnProvider,
+  defaultPresetAvatarId = 'female-standard-m',
+}: TryOnWorkbenchProps) {
+  const [avatarSource, setAvatarSource] = useState<TryOnAvatarSource>('L1_PRESET');
+  const [presetAvatarId, setPresetAvatarId] = useState<string>(defaultPresetAvatarId);
+  const [customAvatarDataUrl, setCustomAvatarDataUrl] = useState<string | null>(null);
+  const [customAvatarMode, setCustomAvatarMode] = useState<'L2_BLUR_FACE' | 'L3_FULL_LOCAL' | null>(null);
+  const customAvatarModeRef = useRef<'L2_BLUR_FACE' | 'L3_FULL_LOCAL' | null>(null);
+  customAvatarModeRef.current = customAvatarMode;
+  const [slots, setSlots] = useState<Record<TryOnSlotKey, SlotStateItem | null>>(EMPTY_SLOTS);
+  const [dailyRemaining, setDailyRemaining] = useState<number>(initialDailyRemaining);
+  const [activePasteTarget, setActivePasteTarget] = useState<'avatar' | TryOnSlotKey>('top');
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  function updateDailyRemaining(nextValue: number) {
+    setDailyRemaining(nextValue);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('fitcheck:quota-updated', { detail: { remaining: nextValue } }),
+      );
+    }
+  }
+
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [resultImageUrl, setResultImageUrl] = useState<string | null>(null);
+  const [resultMeta, setResultMeta] = useState<{
+    mode: 'ai' | 'local_fallback';
+    providerLabel: string;
+    usedByok: boolean;
+    cacheHit?: boolean;
+    accessoryTip: string | null;
+  } | null>(null);
+
+  // Client-side memory cache (never touches server disk or quota) for identical outfit re-clicks.
+  const localResultCacheRef = useRef<
+    Map<
+      string,
+      {
+        resultImageDataUrl: string;
+        providerLabel: string;
+        usedByok: boolean;
+        accessoryTip: string | null;
+      }
+    >
+  >(new Map());
+  const [historyItems, setHistoryItems] = useState<HistoryGalleryItem[]>([]);
+  // Preview inspection controls: circular loupe magnifier + one-click fullscreen lightbox
+  const [loupeEnabled, setLoupeEnabled] = useState(false);
+  const [loupeZoom, setLoupeZoom] = useState<2 | 3>(2);
+  const [loupeState, setLoupeState] = useState<{
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  } | null>(null);
+  const [showLightbox, setShowLightbox] = useState(false);
+  const [lightboxZoom, setLightboxZoom] = useState<1 | 2 | 3>(1);
+
+  useEffect(() => {
+    if (!showLightbox) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        setShowLightbox(false);
+        setLightboxZoom(1);
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showLightbox]);
+
+  function handlePreviewMouseMove(e: React.MouseEvent<HTMLImageElement>) {
+    if (!loupeEnabled) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const x = Math.min(rect.width, Math.max(0, e.clientX - rect.left));
+    const y = Math.min(rect.height, Math.max(0, e.clientY - rect.top));
+    setLoupeState({ x, y, width: rect.width, height: rect.height });
+  }
+
+  function openLightbox() {
+    setLightboxZoom(1);
+    setShowLightbox(true);
+  }
+
+  // Load past AI try-on results from local browser IndexedDB (zero server storage, strictly per userId).
+  // Clear prior account memory/cache first and listen to BroadcastChannel lifecycle events.
+  useEffect(() => {
+    let cancelled = false;
+    localResultCacheRef.current.clear();
+    setHistoryItems([]);
+    setCustomAvatarDataUrl(null);
+    setCustomAvatarMode(null);
+    setSlots(EMPTY_SLOTS);
+    setResultImageUrl(null);
+    setResultMeta(null);
+
+    void (async () => {
+      try {
+        const records = await listLocalTryOnResults(userId);
+        const mapped: HistoryGalleryItem[] = [];
+        for (const rec of records.slice(0, 24)) {
+          const dataUrl = await blobToDataUrl(rec.blob);
+          if (cancelled) return;
+          const providerLabel = rec.providerLabel ?? '历史试穿成片';
+          const usedByok = Boolean(rec.usedByok);
+          const accessoryTip = rec.accessoryTip ?? null;
+          if (rec.signature) {
+            localResultCacheRef.current.set(rec.signature, {
+              resultImageDataUrl: dataUrl,
+              providerLabel,
+              usedByok,
+              accessoryTip,
+            });
+          }
+          mapped.push({
+            key: rec.key,
+            signature: rec.signature ?? null,
+            imageUrl: dataUrl,
+            providerLabel,
+            usedByok,
+            slotSummary: rec.slotSummary ?? '试穿穿搭',
+            accessoryTip,
+            updatedAt: rec.updatedAt,
+          });
+        }
+        if (!cancelled) {
+          setHistoryItems(mapped);
+        }
+      } catch {
+        // Ignore IndexedDB unavailability in restricted browser contexts.
+      }
+    })();
+
+    let channel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        channel = new BroadcastChannel(ACCOUNT_LIFECYCLE_CHANNEL);
+        channel.onmessage = (event: MessageEvent<AccountLifecycleMessage>) => {
+          const msg = event.data;
+          if (!msg || msg.userId !== userId) return;
+          if (msg.type === 'ACCOUNT_DESTROYING' || msg.type === 'ACCOUNT_DESTROYED') {
+            abortControllerRef.current?.abort();
+            localResultCacheRef.current.clear();
+            setHistoryItems([]);
+            setCustomAvatarDataUrl(null);
+            setCustomAvatarMode(null);
+            setSlots(EMPTY_SLOTS);
+            setResultImageUrl(null);
+            setResultMeta(null);
+          } else if (
+            msg.type === 'PRIVACY_TIER_CHANGED' &&
+            (msg.privacyMode === 'L1_PRESET' || msg.privacyMode === 'L2_BLUR_FACE')
+          ) {
+            abortControllerRef.current?.abort();
+            setCustomAvatarDataUrl((prev) =>
+              customAvatarModeRef.current === 'L3_FULL_LOCAL' ? null : prev,
+            );
+            setCustomAvatarMode((prev) => (prev === 'L3_FULL_LOCAL' ? null : prev));
+            if (msg.privacyMode === 'L1_PRESET') {
+              setAvatarSource('L1_PRESET');
+            }
+          }
+        };
+      } catch {
+        channel = null;
+      }
+    }
+
+    return () => {
+      cancelled = true;
+      abortControllerRef.current?.abort();
+      channel?.close();
+    };
+  }, [userId]);
+
+  async function handleDeleteHistoryItem(item: HistoryGalleryItem) {
+    setErrorMessage(null);
+    try {
+      await deleteLocalTryOnResult(userId, item.key);
+    } catch {
+      setErrorMessage('删除本机历史记录失败，请检查浏览器存储权限后重试。');
+      return;
+    }
+    if (item.signature) {
+      localResultCacheRef.current.delete(item.signature);
+    }
+    setHistoryItems((prev) => prev.filter((x) => x.key !== item.key));
+  }
+
+  function handleSelectHistoryItem(item: HistoryGalleryItem) {
+    setResultImageUrl(item.imageUrl);
+    setResultMeta({
+      mode: 'ai',
+      providerLabel: item.providerLabel,
+      usedByok: item.usedByok,
+      cacheHit: true,
+      accessoryTip: item.accessoryTip,
+    });
+  }
+
+  // BYOK dual-choice modal (only opened when daily free quota is exhausted)
+  const [showQuotaModal, setShowQuotaModal] = useState(false);
+  const [byokProvider, setByokProvider] = useState<LiveTryOnProviderKind>('volcengine');
+  const [byokApiKey, setByokApiKey] = useState('');
+
+  const activeSlotEntries = TRYON_SLOT_KEYS.map((slot) => ({
+    slot,
+    item: slots[slot],
+  })).filter(
+    (entry): entry is { slot: TryOnSlotKey; item: SlotStateItem } =>
+      Boolean(entry.item && (entry.item.imageDataUrl || entry.item.analysisId)),
+  );
+
+  async function rasterizePresetAvatarToPngDataUrl(presetId: string): Promise<string> {
+    const preset = getPresetAvatarById(presetId);
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error('LOAD_PRESET_FAILED'));
+      img.src = preset.svgUrl;
+    });
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 768;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('CANVAS_NOT_SUPPORTED');
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    const scale = Math.min(canvas.width / Math.max(1, img.width), canvas.height / Math.max(1, img.height));
+    const dw = img.width * scale;
+    const dh = img.height * scale;
+    ctx.drawImage(img, (canvas.width - dw) / 2, (canvas.height - dh) / 2, dw, dh);
+    return canvas.toDataURL('image/png');
+  }
+
+  async function handleAvatarUpload(file: File | undefined) {
+    if (!file) return;
+    setErrorMessage(null);
+    const targetMode: 'L2_BLUR_FACE' | 'L3_FULL_LOCAL' =
+      avatarSource === 'L3_FULL_LOCAL' ? 'L3_FULL_LOCAL' : 'L2_BLUR_FACE';
+    try {
+      // Strictly run irreversible local face masking for L2 mode before any image enters state/request.
+      const processed = await processLocalAvatarImage(file, { mode: targetMode });
+      const dataUrl = await blobToDataUrl(processed.blob);
+      setCustomAvatarDataUrl(dataUrl);
+      setCustomAvatarMode(targetMode);
+      if (avatarSource === 'L1_PRESET') {
+        setAvatarSource('L2_BLUR_FACE');
+      }
+    } catch {
+      setErrorMessage(
+        targetMode === 'L2_BLUR_FACE'
+          ? 'L2 本地遮脸处理失败，已阻止上传原图，请换一张 JPG/PNG/WebP 全身照重试。'
+          : '人物底座图片读取或压缩失败，请换一张 JPG/PNG/WebP 图片重试。',
+      );
+    }
+  }
+
+  async function handleSlotImageUpload(slot: TryOnSlotKey, file: File | undefined) {
+    if (!file) return;
+    setErrorMessage(null);
+    try {
+      const processed = await processLocalGarmentScreenshot(file);
+      const rawName = file.name.replace(/\.[^.]+$/, '').trim();
+      const isGenericClipboardName = /^(image|pasted-screenshot|blob)$/i.test(rawName);
+      const fallbackLabel = isGenericClipboardName ? '' : rawName.slice(0, 24);
+      setSlots((prev) => ({
+        ...prev,
+        [slot]: {
+          label: prev[slot]?.label || fallbackLabel,
+          imageDataUrl: processed.dataUrl,
+          analysisId: null,
+        },
+      }));
+    } catch {
+      setErrorMessage(`${TRYON_SLOT_LABELS[slot]}图片读取失败，请换一张截图重试。`);
+    }
+  }
+
+  function extractImageFileFromClipboardEvent(e: ClipboardEvent): File | undefined {
+    const items = e.clipboardData?.items;
+    if (!items) return undefined;
+    for (const item of Array.from(items)) {
+      if (item.kind === 'file' && item.type.startsWith('image/')) {
+        const blob = item.getAsFile();
+        if (blob) return blob;
+      }
+    }
+    return undefined;
+  }
+
+  async function readImageFileFromClipboardApi(): Promise<File | undefined> {
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.read) {
+      throw new Error('CLIPBOARD_UNSUPPORTED');
+    }
+    const items = await navigator.clipboard.read();
+    for (const item of items) {
+      const imageType = item.types.find((t) => t.startsWith('image/'));
+      if (imageType) {
+        const blob = await item.getType(imageType);
+        const ext = imageType.split('/')[1] || 'png';
+        return new File([blob], `pasted-screenshot.${ext}`, { type: imageType });
+      }
+    }
+    return undefined;
+  }
+
+  async function handlePasteButtonClick(target: 'avatar' | TryOnSlotKey) {
+    setActivePasteTarget(target);
+    setErrorMessage(null);
+    try {
+      const file = await readImageFileFromClipboardApi();
+      if (!file) {
+        setErrorMessage('剪贴板里没有检测到图片，请先截图或复制图片后再点「粘贴截图」。');
+        return;
+      }
+      if (target === 'avatar') {
+        await handleAvatarUpload(file);
+      } else {
+        await handleSlotImageUpload(target, file);
+      }
+    } catch {
+      setErrorMessage('浏览器未授权直接读取剪贴板，请点一下对应卡片后直接按 Ctrl+V 粘贴截图。');
+    }
+  }
+
+  function handlePasteOnTarget(target: 'avatar' | TryOnSlotKey, e: ClipboardEvent) {
+    const file = extractImageFileFromClipboardEvent(e);
+    if (!file) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setActivePasteTarget(target);
+    if (target === 'avatar') {
+      void handleAvatarUpload(file);
+    } else {
+      void handleSlotImageUpload(target, file);
+    }
+  }
+
+  function handleDropOnTarget(target: 'avatar' | TryOnSlotKey, e: DragEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    const file = Array.from(e.dataTransfer.files ?? []).find((f) => f.type.startsWith('image/'));
+    if (!file) return;
+    setActivePasteTarget(target);
+    if (target === 'avatar') {
+      void handleAvatarUpload(file);
+    } else {
+      void handleSlotImageUpload(target, file);
+    }
+  }
+
+  function handleSlotLabelChange(slot: TryOnSlotKey, label: string) {
+    setSlots((prev) => {
+      const existing = prev[slot];
+      if (!existing) {
+        return {
+          ...prev,
+          [slot]: { label, imageDataUrl: null, analysisId: null },
+        };
+      }
+      return {
+        ...prev,
+        [slot]: { ...existing, label },
+      };
+    });
+  }
+
+  function handleClearSlot(slot: TryOnSlotKey) {
+    setSlots((prev) => ({ ...prev, [slot]: null }));
+  }
+
+  function buildSlotsPayload() {
+    const out: Record<TryOnSlotKey, { label: string; imageDataUrl?: string; analysisId?: string } | null> = {
+      top: null,
+      bottom: null,
+      outerwear: null,
+      accessory: null,
+    };
+    for (const slot of TRYON_SLOT_KEYS) {
+      const item = slots[slot];
+      if (!item) continue;
+      if (!item.imageDataUrl && !item.analysisId) continue;
+      out[slot] = {
+        label: item.label || TRYON_SLOT_LABELS[slot],
+        ...(item.imageDataUrl ? { imageDataUrl: item.imageDataUrl } : {}),
+        ...(item.analysisId ? { analysisId: item.analysisId } : {}),
+      };
+    }
+    return out;
+  }
+
+  async function submitTryOnRequest(options?: {
+    byokApiKey?: string;
+    byokProvider?: LiveTryOnProviderKind;
+  }) {
+    setErrorMessage(null);
+
+    if (activeSlotEntries.length === 0) {
+      setErrorMessage('请先至少上传 1 件单品图片到上装 / 下装 / 外套 / 配饰槽位。');
+      return;
+    }
+
+    if (avatarSource !== 'L1_PRESET' && !customAvatarDataUrl) {
+      setErrorMessage('当前为 L2 / L3 真人模式，请先上传原始人物底座全身照（仅存本机）。');
+      return;
+    }
+    if (avatarSource === 'L2_BLUR_FACE' && customAvatarMode !== 'L2_BLUR_FACE') {
+      setErrorMessage('检测到当前图片未经过 L2 本地遮脸处理，请重新上传全身照。');
+      return;
+    }
+
+    const slotsPayload = buildSlotsPayload();
+    const signature = await computeTryOnSignature({
+      avatarSource,
+      presetAvatarId,
+      avatarImageDataUrl: customAvatarDataUrl,
+      slots: slotsPayload,
+    });
+
+    // Repeat generation for the exact same outfit + avatar base: read local cache, zero quota deduction.
+    const cached = localResultCacheRef.current.get(signature);
+    if (cached) {
+      setResultImageUrl(cached.resultImageDataUrl);
+      setResultMeta({
+        mode: 'ai',
+        providerLabel: cached.providerLabel,
+        usedByok: cached.usedByok,
+        cacheHit: true,
+        accessoryTip: cached.accessoryTip,
+      });
+      return;
+    }
+
+    // Re-check live quota before opening BYOK modal (handles crossing Asia/Shanghai 00:00 without reload).
+    if (dailyRemaining <= 0 && !options?.byokApiKey) {
+      try {
+        const qRes = await fetch('/api/quota', { cache: 'no-store' });
+        if (qRes.ok) {
+          const qData = (await qRes.json()) as {
+            quota?: { dailyFreeTryOnRemaining?: number };
+          };
+          if (typeof qData?.quota?.dailyFreeTryOnRemaining === 'number') {
+            updateDailyRemaining(qData.quota.dailyFreeTryOnRemaining);
+            if (qData.quota.dailyFreeTryOnRemaining <= 0) {
+              setShowQuotaModal(true);
+              return;
+            }
+          } else {
+            setShowQuotaModal(true);
+            return;
+          }
+        } else {
+          setShowQuotaModal(true);
+          return;
+        }
+      } catch {
+        setShowQuotaModal(true);
+        return;
+      }
+    }
+
+    setIsGenerating(true);
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    try {
+      const body: Record<string, unknown> = {
+        avatarSource,
+        slots: slotsPayload,
+      };
+      if (avatarSource === 'L1_PRESET') {
+        body.presetAvatarId = presetAvatarId;
+        if (defaultTryOnProvider !== 'mock' || options?.byokApiKey) {
+          body.avatarImageDataUrl = await rasterizePresetAvatarToPngDataUrl(presetAvatarId);
+        }
+      } else {
+        body.avatarImageDataUrl = customAvatarDataUrl;
+      }
+      if (options?.byokApiKey) {
+        body.byokApiKey = options.byokApiKey;
+        body.byokProvider = options.byokProvider ?? byokProvider;
+      }
+
+      const res = await fetch('/api/tryon', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        message?: string;
+        resultImageDataUrl?: string;
+        provider?: TryOnProviderKind;
+        usedByok?: boolean;
+        freeTryOnCreditsRemaining?: number;
+        accessoryTip?: string | null;
+      };
+
+      if (res.status === 402 || data.error === 'DAILY_FREE_TRYON_CREDITS_EXHAUSTED') {
+        updateDailyRemaining(0);
+        setShowQuotaModal(true);
+        setErrorMessage(data.message ?? '今日免费试穿额度已用完。');
+        return;
+      }
+
+      if (!res.ok || !data.ok || !data.resultImageDataUrl) {
+        setErrorMessage(data.message ?? '试穿生成失败，请稍后重试。');
+        // Refresh live quota so conservative timeout deductions reflect immediately in UI.
+        void fetch('/api/quota', { cache: 'no-store' })
+          .then((qRes) => (qRes.ok ? qRes.json() : null))
+          .then((qData: { quota?: { dailyFreeTryOnRemaining?: number } } | null) => {
+            if (typeof qData?.quota?.dailyFreeTryOnRemaining === 'number') {
+              updateDailyRemaining(qData.quota.dailyFreeTryOnRemaining);
+            }
+          })
+          .catch(() => {});
+        return;
+      }
+
+      // IMPORTANT anti-drift guarantee: NEVER overwrite avatar base state with resultImageDataUrl!
+      const providerLabel =
+        data.provider === 'mock'
+          ? 'Mock 零费用试穿示意图'
+          : data.provider === 'dashscope'
+            ? '阿里云百炼 aitryon-plus'
+            : '火山方舟 Seedream 5.0 Pro';
+      const usedByok = Boolean(data.usedByok);
+      const accessoryTip = data.accessoryTip ?? null;
+
+      // Save AI try-on result into client-side cache + IndexedDB history gallery (zero server storage).
+      const cache = localResultCacheRef.current;
+      cache.set(signature, {
+        resultImageDataUrl: data.resultImageDataUrl,
+        providerLabel,
+        usedByok,
+        accessoryTip,
+      });
+      if (cache.size > 20) {
+        const oldestKey = cache.keys().next().value;
+        if (oldestKey) cache.delete(oldestKey);
+      }
+
+      const slotSummary = activeSlotEntries
+        .map(({ slot, item }) => item.label || TRYON_SLOT_LABELS[slot])
+        .join(' · ')
+        .slice(0, 60);
+
+      void (async () => {
+        try {
+          const blob = await dataUrlToBlob(data.resultImageDataUrl!);
+          const saved = await saveLocalTryOnResult(userId, {
+            signature,
+            blob,
+            providerLabel,
+            usedByok,
+            slotSummary,
+            accessoryTip,
+          });
+          setHistoryItems((prev) => [
+            {
+              key: saved.key,
+              signature,
+              imageUrl: data.resultImageDataUrl!,
+              providerLabel,
+              usedByok,
+              slotSummary: saved.slotSummary ?? slotSummary,
+              accessoryTip,
+              updatedAt: saved.updatedAt,
+            },
+            ...prev.filter((x) => x.key !== saved.key),
+          ]);
+        } catch {
+          // Keep in-memory result visible even if IndexedDB quota is full or blocked.
+        }
+      })();
+
+      setResultImageUrl(data.resultImageDataUrl);
+      if (typeof data.freeTryOnCreditsRemaining === 'number') {
+        updateDailyRemaining(data.freeTryOnCreditsRemaining);
+      }
+      setResultMeta({
+        mode: 'ai',
+        providerLabel,
+        usedByok,
+        cacheHit: false,
+        accessoryTip,
+      });
+      setShowQuotaModal(false);
+      setByokApiKey('');
+    } catch {
+      setErrorMessage('网络请求异常，请稍后重试。');
+    } finally {
+      setIsGenerating(false);
+    }
+  }
+
+  async function handleLocalFallbackPreview() {
+    setErrorMessage(null);
+    setShowQuotaModal(false);
+
+    if (activeSlotEntries.length === 0) {
+      setErrorMessage('请先至少放入 1 件单品到穿搭槽位后再生成本地预览。');
+      return;
+    }
+    if (avatarSource !== 'L1_PRESET' && !customAvatarDataUrl) {
+      setErrorMessage('当前为 L2 / L3 真人模式，请先上传原始人物底座全身照后再生成本地预览。');
+      return;
+    }
+    if (avatarSource === 'L2_BLUR_FACE' && customAvatarMode !== 'L2_BLUR_FACE') {
+      setErrorMessage('检测到当前图片未经过 L2 本地遮脸处理，请重新上传全身照。');
+      return;
+    }
+
+    try {
+      const dataUrl = await renderLocalFallbackPreviewDataUrl({
+        avatarSource,
+        presetAvatarId,
+        avatarImageDataUrl: customAvatarDataUrl,
+        activeSlots: activeSlotEntries.map(({ slot, item }) => ({
+          slot,
+          label: item.label || TRYON_SLOT_LABELS[slot],
+          imageDataUrl: item.imageDataUrl,
+        })),
+      });
+      setResultImageUrl(dataUrl);
+      setResultMeta({
+        mode: 'local_fallback',
+        providerLabel: LOCAL_FALLBACK_WATERMARK_TEXT,
+        usedByok: false,
+        accessoryTip: formatAccessoryTipIfNeeded({
+          hasAccessorySlot: Boolean(
+            slots.accessory && (slots.accessory.imageDataUrl || slots.accessory.analysisId),
+          ),
+          accessoryLabel: slots.accessory?.label,
+        }),
+      });
+    } catch {
+      setErrorMessage('浏览器本地 Canvas 预览生成失败，请更换浏览器重试。');
+    }
+  }
+
+  const currentGuide = TRYON_PROVIDER_KEY_GUIDES[byokProvider];
+  const currentPreset = getPresetAvatarById(presetAvatarId);
+
+  return (
+    <section
+      tabIndex={-1}
+      onPaste={(e) => handlePasteOnTarget(activePasteTarget, e)}
+      className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-xs outline-none sm:p-8"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-4 border-b border-zinc-100 pb-5">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-xl font-bold text-zinc-900">槽位叠穿试衣台（防人脸漂移）</h2>
+            <span className="rounded-full bg-zinc-100 px-2.5 py-0.5 text-[11px] font-semibold text-zinc-700">
+              默认通道：{defaultTryOnProvider}
+            </span>
+          </div>
+          <p className="text-xs text-zinc-500">
+            每次合成始终从<strong>原始人物底座 + 当前激活槽位单品</strong>一次性出图，绝不拿上一轮成片二次叠加。
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2 text-xs">
+          <span className="font-semibold text-amber-950">
+            今日免费试穿剩余：
+            <strong className="mx-1 text-base text-orange-700">{dailyRemaining}</strong>/ {dailyFreeLimit} 次
+          </span>
+          <div className="text-[11px] text-amber-800">北京时间 00:00 自动重置</div>
+        </div>
+      </div>
+
+      <div className="mt-6 grid gap-6 lg:grid-cols-12">
+        {/* Left: Avatar base + 4 slots */}
+        <div className="space-y-5 lg:col-span-7">
+          <div
+            onClick={() => setActivePasteTarget('avatar')}
+            onFocusCapture={() => setActivePasteTarget('avatar')}
+            onPaste={(e) => handlePasteOnTarget('avatar', e)}
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => handleDropOnTarget('avatar', e)}
+            className={`rounded-xl border p-4 transition ${
+              activePasteTarget === 'avatar'
+                ? 'border-orange-400 bg-orange-50/20 ring-1 ring-orange-200'
+                : 'border-zinc-200 bg-zinc-50/60'
+            }`}
+          >
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-bold text-zinc-900">1. 原始人物底座（仅本机/内存）</span>
+                {activePasteTarget === 'avatar' && avatarSource !== 'L1_PRESET' ? (
+                  <span className="rounded-full bg-orange-100 px-2 py-0.5 text-[10px] font-semibold text-orange-800">
+                    Ctrl+V 粘贴目标
+                  </span>
+                ) : null}
+              </div>
+              <div className="flex gap-1.5 text-[11px]">
+                {(['L1_PRESET', 'L2_BLUR_FACE', 'L3_FULL_LOCAL'] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => {
+                      if (mode === 'L2_BLUR_FACE' && customAvatarMode === 'L3_FULL_LOCAL') {
+                        setCustomAvatarDataUrl(null);
+                        setCustomAvatarMode(null);
+                      }
+                      setAvatarSource(mode);
+                    }}
+                    className={`rounded-lg px-2.5 py-1 font-medium transition ${
+                      avatarSource === mode
+                        ? 'bg-zinc-900 text-white'
+                        : 'border border-zinc-200 bg-white text-zinc-600 hover:border-zinc-400'
+                    }`}
+                  >
+                    {mode === 'L1_PRESET' ? 'L1 素体' : mode === 'L2_BLUR_FACE' ? 'L2 遮脸照' : 'L3 真人照'}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {avatarSource === 'L1_PRESET' ? (
+              <div className="flex flex-wrap items-center gap-3">
+                <img
+                  src={currentPreset.svgUrl}
+                  alt={currentPreset.label}
+                  className="h-20 w-16 rounded-lg border border-zinc-200 bg-white object-contain p-1"
+                />
+                <div className="min-w-48 flex-1 space-y-1.5">
+                  <select
+                    value={presetAvatarId}
+                    onChange={(e) => setPresetAvatarId(e.target.value)}
+                    className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-xs text-zinc-900"
+                  >
+                    {PRESET_AVATARS.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.label}（{item.heightRangeLabel}）
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-[11px] text-zinc-500">{currentPreset.silhouetteDesc}</p>
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-3">
+                {customAvatarDataUrl ? (
+                  <img
+                    src={customAvatarDataUrl}
+                    alt="原始人物底座预览"
+                    className="h-20 w-16 rounded-lg border border-zinc-200 bg-white object-cover"
+                  />
+                ) : (
+                  <div className="flex h-20 w-16 items-center justify-center rounded-lg border border-dashed border-zinc-300 bg-white text-[10px] text-zinc-400">
+                    待上传
+                  </div>
+                )}
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-block cursor-pointer rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-xs font-medium text-zinc-800 hover:bg-zinc-50">
+                      选择全身照（仅本机处理）
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        className="hidden"
+                        onChange={(e) => void handleAvatarUpload(e.target.files?.[0])}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => void handlePasteButtonClick('avatar')}
+                      className="rounded-lg border border-orange-300 bg-orange-50 px-3 py-1.5 text-xs font-medium text-orange-800 hover:bg-orange-100"
+                    >
+                      粘贴截图
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-zinc-500">
+                    {avatarSource === 'L2_BLUR_FACE'
+                      ? '支持选图、拖拽或 Ctrl+V 粘贴已完成本地遮脸的全身照。'
+                      : '支持选图、拖拽或 Ctrl+V 粘贴；真人照仅在浏览器内存与当次推理中转发，服务端零落盘。'}
+                  </p>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-sm font-bold text-zinc-900">2. 穿搭槽位（可单件试穿或多件叠穿）</div>
+              <span className="text-[11px] text-zinc-500">点选任意卡片后直接 Ctrl+V 粘贴截图，或点「粘贴截图」/ 拖拽</span>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              {TRYON_SLOT_KEYS.map((slot) => {
+                const item = slots[slot];
+                const isPasteTarget = activePasteTarget === slot;
+                return (
+                  <div
+                    key={slot}
+                    onClick={() => setActivePasteTarget(slot)}
+                    onFocusCapture={() => setActivePasteTarget(slot)}
+                    onPaste={(e) => handlePasteOnTarget(slot, e)}
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={(e) => handleDropOnTarget(slot, e)}
+                    className={`rounded-xl border p-3 transition ${
+                      isPasteTarget
+                        ? 'border-orange-400 bg-orange-50/40 ring-1 ring-orange-200'
+                        : item
+                          ? 'border-orange-300 bg-orange-50/20'
+                          : 'border-zinc-200 bg-white'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-bold text-zinc-800">{TRYON_SLOT_LABELS[slot]}</span>
+                        {isPasteTarget ? (
+                          <span className="rounded-full bg-orange-100 px-1.5 py-0.5 text-[10px] font-semibold text-orange-800">
+                            Ctrl+V
+                          </span>
+                        ) : null}
+                      </div>
+                      {item ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleClearSlot(slot);
+                          }}
+                          className="text-[11px] text-zinc-500 hover:text-red-600"
+                        >
+                          移除
+                        </button>
+                      ) : null}
+                    </div>
+
+                    <div className="mt-2 flex items-center gap-2.5">
+                      {item?.imageDataUrl ? (
+                        <img
+                          src={item.imageDataUrl}
+                          alt={item.label}
+                          className="h-14 w-12 rounded-md border border-zinc-200 bg-white object-cover"
+                        />
+                      ) : (
+                        <div className="flex h-14 w-12 items-center justify-center rounded-md border border-dashed border-zinc-300 bg-zinc-50 text-[10px] text-zinc-400">
+                          空
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <input
+                          type="text"
+                          value={item?.label ?? ''}
+                          onChange={(e) => handleSlotLabelChange(slot, e.target.value)}
+                          placeholder={`备注名称（可选）`}
+                          className="w-full rounded-md border border-zinc-200 bg-white px-2 py-1 text-[11px] text-zinc-800"
+                        />
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <label className="inline-block cursor-pointer rounded-md border border-zinc-300 bg-white px-2 py-0.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50">
+                            上传单品图
+                            <input
+                              type="file"
+                              accept="image/jpeg,image/png,image/webp"
+                              className="hidden"
+                              onChange={(e) => void handleSlotImageUpload(slot, e.target.files?.[0])}
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handlePasteButtonClick(slot);
+                            }}
+                            className="rounded-md border border-orange-300 bg-orange-50 px-2 py-0.5 text-[11px] font-medium text-orange-800 hover:bg-orange-100"
+                          >
+                            粘贴截图
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {errorMessage ? (
+            <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700">
+              {errorMessage}
+            </div>
+          ) : null}
+
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              disabled={isGenerating}
+              onClick={() => void submitTryOnRequest()}
+              className="rounded-xl bg-zinc-900 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-zinc-800 disabled:opacity-50"
+            >
+              {isGenerating ? '正在合成试穿图...' : '生成试穿效果'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleLocalFallbackPreview()}
+              className="rounded-xl border border-zinc-300 bg-white px-4 py-2.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50"
+            >
+              本地简易预览（零费用不扣次）
+            </button>
+          </div>
+        </div>
+
+        {/* Right: Preview */}
+        <div className="flex flex-col justify-between rounded-xl border border-zinc-200 bg-zinc-50/70 p-4 lg:col-span-5">
+          <div className="space-y-3">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-bold text-zinc-800">试穿成片预览区</span>
+              {resultMeta ? (
+                <span
+                  className={`rounded-full px-2 py-0.5 font-semibold ${
+                    resultMeta.cacheHit
+                      ? 'bg-sky-100 text-sky-900'
+                      : resultMeta.mode === 'local_fallback'
+                        ? 'bg-amber-100 text-amber-900'
+                        : 'bg-emerald-100 text-emerald-800'
+                  }`}
+                >
+                  {resultMeta.cacheHit
+                    ? '已命中本地缓存（未扣额度）'
+                    : resultMeta.usedByok
+                      ? '个人 Key 试穿'
+                      : resultMeta.providerLabel}
+                </span>
+              ) : null}
+            </div>
+
+            {resultImageUrl ? (
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLoupeEnabled((prev) => !prev);
+                        setLoupeState(null);
+                      }}
+                      className={`rounded-lg border px-2.5 py-1 font-medium transition ${
+                        loupeEnabled
+                          ? 'border-zinc-900 bg-zinc-900 text-white'
+                          : 'border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-50'
+                      }`}
+                    >
+                      {loupeEnabled ? '关闭放大镜' : '放大镜模式'}
+                    </button>
+                    {loupeEnabled ? (
+                      <div className="flex items-center rounded-lg border border-zinc-200 bg-white p-0.5">
+                        {([2, 3] as const).map((z) => (
+                          <button
+                            key={z}
+                            type="button"
+                            onClick={() => setLoupeZoom(z)}
+                            className={`rounded-md px-2 py-0.5 text-[10px] font-semibold ${
+                              loupeZoom === z ? 'bg-orange-500 text-white' : 'text-zinc-600'
+                            }`}
+                          >
+                            {z}x
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={openLightbox}
+                    className="rounded-lg border border-zinc-300 bg-white px-2.5 py-1 font-medium text-zinc-700 hover:bg-zinc-50"
+                  >
+                    一键放大查看
+                  </button>
+                </div>
+
+                <div className="flex justify-center overflow-visible rounded-xl border border-zinc-200 bg-white p-1">
+                  <div
+                    className="relative inline-block max-w-full"
+                    onMouseLeave={() => setLoupeState(null)}
+                  >
+                    <img
+                      src={resultImageUrl}
+                      alt="试穿结果预览"
+                      onClick={openLightbox}
+                      onMouseMove={handlePreviewMouseMove}
+                      className={`block max-h-[420px] w-auto max-w-full select-none object-contain ${
+                        loupeEnabled ? 'cursor-crosshair' : 'cursor-zoom-in'
+                      }`}
+                    />
+                    {loupeEnabled && loupeState
+                      ? (() => {
+                          const panelSize = 380;
+                          const lensW = Math.min(loupeState.width, panelSize / loupeZoom);
+                          const lensH = Math.min(loupeState.height, panelSize / loupeZoom);
+                          const lensX = Math.min(
+                            Math.max(0, loupeState.x - lensW / 2),
+                            Math.max(0, loupeState.width - lensW),
+                          );
+                          const lensY = Math.min(
+                            Math.max(0, loupeState.y - lensH / 2),
+                            Math.max(0, loupeState.height - lensH),
+                          );
+                          return (
+                            <>
+                              {/* Taobao-style translucent selection lens on the original image */}
+                              <div
+                                aria-hidden="true"
+                                className="pointer-events-none absolute border border-white/90 bg-white/30 shadow-sm"
+                                style={{
+                                  left: `${lensX}px`,
+                                  top: `${lensY}px`,
+                                  width: `${lensW}px`,
+                                  height: `${lensH}px`,
+                                }}
+                              />
+                              {/* Side-by-side crisp zoomed preview panel (floats left of right-column preview) */}
+                              <div
+                                aria-hidden="true"
+                                className="pointer-events-none fixed left-4 top-20 z-40 hidden overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl md:block lg:absolute lg:left-auto lg:right-full lg:top-0 lg:mr-4"
+                                style={{
+                                  width: `${panelSize}px`,
+                                  height: `${panelSize}px`,
+                                  backgroundImage: `url("${resultImageUrl}")`,
+                                  backgroundRepeat: 'no-repeat',
+                                  backgroundSize: `${loupeState.width * loupeZoom}px ${loupeState.height * loupeZoom}px`,
+                                  backgroundPosition: `${-lensX * loupeZoom}px ${-lensY * loupeZoom}px`,
+                                }}
+                              />
+                            </>
+                          );
+                        })()
+                      : null}
+                  </div>
+                </div>
+                <p className="text-center text-[10px] text-zinc-400">
+                  {loupeEnabled
+                    ? '淘宝同款侧边放大镜已开启：移动半透明取景框，左侧大窗口实时高清放大细节'
+                    : '点击图片可一键全屏放大，或开启「放大镜模式」体验淘宝同款侧边放大'}
+                </p>
+              </div>
+            ) : (
+              <div className="flex h-72 flex-col items-center justify-center rounded-xl border border-dashed border-zinc-300 bg-white p-6 text-center text-xs text-zinc-400">
+                <p className="font-medium text-zinc-600">暂未生成试穿图</p>
+                <p className="mt-1">上传单品并点击「生成试穿效果」即可在此预览。</p>
+              </div>
+            )}
+
+            {resultMeta?.accessoryTip ? (
+              <div className="rounded-lg border border-purple-200 bg-purple-50 px-3 py-2 text-[11px] text-purple-900">
+                配饰提示：{resultMeta.accessoryTip}
+              </div>
+            ) : null}
+          </div>
+
+          <p className="mt-4 text-[11px] text-zinc-500">
+            隐私红线：试穿成片仅保存在你当前浏览器本机 IndexedDB，服务端零落盘；刷新页面后仍可在下方历史记录中查看并复用缓存。
+          </p>
+        </div>
+      </div>
+
+      {/* Local History Gallery (IndexedDB, zero server storage) */}
+      <div className="mt-8 border-t border-zinc-100 pt-6">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-zinc-900">本机历史试穿记录（仅存当前浏览器）</h3>
+            <p className="text-[11px] text-zinc-500">
+              点击任意历史成片可放大到预览区；再次提交相同搭配会直接命中此缓存，不再扣减额度。
+            </p>
+          </div>
+          <span className="rounded-full bg-zinc-100 px-2.5 py-0.5 text-[11px] font-medium text-zinc-600">
+            共 {historyItems.length} 张
+          </span>
+        </div>
+
+        {historyItems.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-zinc-200 bg-zinc-50/50 px-4 py-6 text-center text-xs text-zinc-400">
+            暂无本机历史试穿成片，生成一次 AI 试穿后会自动归档到这里。
+          </div>
+        ) : (
+          <div className="grid gap-3 grid-cols-2 sm:grid-cols-3 lg:grid-cols-4">
+            {historyItems.map((item) => (
+              <div
+                key={item.key}
+                className="group overflow-hidden rounded-xl border border-zinc-200 bg-white transition hover:border-orange-300"
+              >
+                <button
+                  type="button"
+                  onClick={() => handleSelectHistoryItem(item)}
+                  className="block w-full bg-zinc-50 text-left"
+                >
+                  <img
+                    src={item.imageUrl}
+                    alt={item.slotSummary}
+                    className="h-44 w-full object-contain p-1.5"
+                  />
+                </button>
+                <div className="space-y-1 border-t border-zinc-100 p-2.5">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="truncate text-[10px] font-semibold text-zinc-700">
+                      {item.usedByok ? '个人 Key' : item.providerLabel}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteHistoryItem(item)}
+                      className="shrink-0 text-[10px] text-zinc-400 hover:text-red-600"
+                    >
+                      删除
+                    </button>
+                  </div>
+                  <div className="truncate text-[11px] text-zinc-600">{item.slotSummary}</div>
+                  <div className="text-[10px] text-zinc-400">
+                    {new Date(item.updatedAt).toLocaleString('zh-CN', {
+                      month: '2-digit',
+                      day: '2-digit',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Fullscreen Lightbox Modal (One-click enlarge) */}
+      {showLightbox && resultImageUrl ? (
+        <div
+          className="fixed inset-0 z-50 flex flex-col bg-black/85 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-label="试穿成片放大查看"
+          onClick={() => {
+            setShowLightbox(false);
+            setLightboxZoom(1);
+          }}
+        >
+          <div
+            className="mx-auto mb-3 flex w-full max-w-5xl items-center justify-between gap-3 rounded-xl bg-white/10 px-4 py-2 text-xs text-white"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-2">
+              <span className="font-semibold">试穿成片高清放大</span>
+              <div className="flex items-center gap-1 rounded-lg bg-black/30 p-0.5">
+                {([1, 2, 3] as const).map((z) => (
+                  <button
+                    key={z}
+                    type="button"
+                    onClick={() => setLightboxZoom(z)}
+                    className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                      lightboxZoom === z ? 'bg-white text-zinc-900' : 'text-white/80 hover:text-white'
+                    }`}
+                  >
+                    {z}x
+                  </button>
+                ))}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setShowLightbox(false);
+                setLightboxZoom(1);
+              }}
+              className="rounded-lg bg-white/20 px-3 py-1 font-semibold text-white hover:bg-white/30"
+            >
+              关闭 (Esc)
+            </button>
+          </div>
+
+          <div
+            className="flex flex-1 items-center justify-center overflow-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <img
+              src={resultImageUrl}
+              alt="试穿成片放大预览"
+              onClick={() => setLightboxZoom((z) => (z === 1 ? 2 : z === 2 ? 3 : 1))}
+              className={`rounded-lg bg-white object-contain shadow-2xl transition-transform duration-150 ${
+                lightboxZoom === 1 ? 'max-h-[82vh] max-w-[92vw] cursor-zoom-in' : 'cursor-zoom-out'
+              }`}
+              style={
+                lightboxZoom === 1
+                  ? undefined
+                  : {
+                      maxHeight: `${82 * lightboxZoom}vh`,
+                      maxWidth: 'none',
+                      height: `${82 * lightboxZoom}vh`,
+                      width: 'auto',
+                    }
+              }
+            />
+          </div>
+        </div>
+      ) : null}
+
+      {/* BYOK Dual-Choice Modal (ONLY shown when daily free quota is exhausted) */}
+      {showQuotaModal ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="tryon-byok-modal-title"
+        >
+          <div className="w-full max-w-lg space-y-4 rounded-2xl bg-white p-6 shadow-xl">
+            <div className="space-y-1">
+              <h3 id="tryon-byok-modal-title" className="text-lg font-bold text-zinc-900">
+                今日 {dailyFreeLimit} 次免费试穿已用完
+              </h3>
+              <p className="text-xs text-zinc-600">
+                每天北京时间 00:00 自动恢复免费额度。你现在可以选择：
+              </p>
+            </div>
+
+            {errorMessage ? (
+              <div
+                role="alert"
+                className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"
+              >
+                {errorMessage}
+              </div>
+            ) : null}
+
+            {/* Option 1: BYOK */}
+            <div className="space-y-3 rounded-xl border border-zinc-200 bg-zinc-50 p-4">
+              <div className="text-xs font-bold text-zinc-900">① 填入对应试穿模型的个人 API Key（继续 AI 试穿）</div>
+              <div className="flex gap-2">
+                {(['dashscope', 'volcengine'] as const).map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => setByokProvider(p)}
+                    className={`flex-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                      byokProvider === p
+                        ? 'border-zinc-900 bg-zinc-900 text-white'
+                        : 'border-zinc-200 bg-white text-zinc-700'
+                    }`}
+                  >
+                    {TRYON_PROVIDER_KEY_GUIDES[p].name}
+                  </button>
+                ))}
+              </div>
+              <div className="rounded-lg bg-white p-2.5 text-[11px] leading-relaxed text-zinc-600">
+                <div>
+                  官方入口：
+                  <a
+                    href={currentGuide.consoleUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-semibold text-orange-700 underline"
+                  >
+                    {currentGuide.consoleUrl}
+                  </a>
+                </div>
+                <div>步骤：{currentGuide.stepsSummary}</div>
+                <div className="text-zinc-500">参考价：{currentGuide.priceNote}</div>
+              </div>
+              <input
+                type="password"
+                value={byokApiKey}
+                onChange={(e) => setByokApiKey(e.target.value)}
+                placeholder="粘贴你的试穿 API Key（仅当次内存转发，绝不落库）"
+                className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-900"
+              />
+              <button
+                type="button"
+                disabled={isGenerating || !byokApiKey.trim()}
+                onClick={() => void submitTryOnRequest({ byokApiKey: byokApiKey.trim(), byokProvider })}
+                className="w-full rounded-xl bg-zinc-900 py-2 text-xs font-semibold text-white hover:bg-zinc-800 disabled:opacity-50"
+              >
+                {isGenerating ? '正在用个人 Key 生成...' : '使用此 API Key 继续试穿'}
+              </button>
+            </div>
+
+            {/* Option 2: Local Fallback Preview */}
+            <div className="flex flex-col gap-2 rounded-xl border border-amber-200 bg-amber-50/70 p-4">
+              <div className="text-xs font-bold text-amber-950">② 暂不填 Key，使用本地兜底预览（完全免费）</div>
+              <p className="text-[11px] text-amber-800">
+                不调用任何后端或付费接口，直接在浏览器本地合成简易叠放图，并标注「{LOCAL_FALLBACK_WATERMARK_TEXT}」。
+              </p>
+              <button
+                type="button"
+                onClick={() => void handleLocalFallbackPreview()}
+                className="rounded-xl border border-amber-400 bg-white py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+              >
+                暂不填 Key，使用本地兜底预览
+              </button>
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setShowQuotaModal(false)}
+                className="rounded-lg px-3 py-1.5 text-xs text-zinc-500 hover:bg-zinc-100"
+              >
+                取消
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </section>
+  );
+}

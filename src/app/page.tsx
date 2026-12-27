@@ -1,8 +1,9 @@
 import Link from 'next/link';
 import { GarmentAnalyzerWorkbench } from '@/components/GarmentAnalyzerWorkbench';
+import { TryOnWorkbench } from '@/components/TryOnWorkbench';
 import { listUserGarmentAnalyses } from '@/lib/analyze';
 import { getCurrentUser } from '@/lib/auth';
-import { buildQuotaSummary } from '@/lib/quota';
+import { buildLiveQuotaSummary } from '@/lib/quota';
 
 const PRIVACY_LABELS: Record<string, string> = {
   L1_PRESET: 'L1 · 零照片标准数字素体（最高隐私）',
@@ -62,7 +63,7 @@ export default async function HomePage() {
     );
   }
 
-  const quota = buildQuotaSummary(user);
+  const quota = await buildLiveQuotaSummary(user);
   const initialAnalyses = await listUserGarmentAnalyses(user.id, 16);
 
   return (
@@ -81,10 +82,10 @@ export default async function HomePage() {
 
           <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs">
             <div className="font-semibold text-amber-950">
-              剩余免费试穿生图：<span className="text-base font-bold text-orange-700">{quota.freeTryOnCreditsRemaining}</span> 次
+              今日免费试穿剩余：<span className="text-base font-bold text-orange-700">{quota.dailyFreeTryOnRemaining}</span> / {quota.dailyFreeTryOnLimit} 次
             </div>
             <div className="mt-0.5 text-amber-800">
-              尺码测算 & 毒舌避雷体检：免费不限次 · 统一走站长预置 API，无需用户自填密钥
+              北京时间 00:00 重置 · 尺码测算 & 毒舌避雷免费不限次
             </div>
           </div>
         </div>
@@ -135,6 +136,13 @@ export default async function HomePage() {
         activeVlmProvider={quota.vlmProvider}
         hasBodyProfile={user.hasBodyProfile}
         initialAnalyses={initialAnalyses}
+      />
+
+      <TryOnWorkbench
+        userId={user.id}
+        initialDailyRemaining={quota.dailyFreeTryOnRemaining}
+        dailyFreeLimit={quota.dailyFreeTryOnLimit}
+        defaultTryOnProvider={quota.tryOnProvider}
       />
     </div>
   );
