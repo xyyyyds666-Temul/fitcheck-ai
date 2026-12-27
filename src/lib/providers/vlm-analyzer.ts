@@ -72,9 +72,12 @@ export interface ValidatedImagePayload {
   height: number | null;
 }
 
+export const MAX_SIZE_CHART_IMAGES = 4;
+
 export interface VlmAnalyzeInput {
   garmentImage: ValidatedImagePayload;
   sizeChartImage?: ValidatedImagePayload | null;
+  sizeChartImages?: ValidatedImagePayload[];
   clientHintColor?: string | null;
   provider?: VlmProviderKind;
   byokApiKey?: string | null;
@@ -120,11 +123,28 @@ export function sha256Hex(data: Uint8Array | string): string {
 
 export function computeCompositeAnalysisSha256(
   garmentSha256: string,
-  sizeChartSha256?: string | null,
+  sizeChartSha256s?: string | string[] | null,
 ): string {
   const normalizedGarment = garmentSha256.trim().toLowerCase();
-  const normalizedChart = sizeChartSha256 ? sizeChartSha256.trim().toLowerCase() : 'no-chart';
-  return sha256Hex(`${normalizedGarment}:${normalizedChart}`);
+  const list = Array.isArray(sizeChartSha256s)
+    ? sizeChartSha256s
+    : sizeChartSha256s
+      ? [sizeChartSha256s]
+      : [];
+  const normalizedCharts = list
+    .map(item => item.trim().toLowerCase())
+    .filter(item => item.length > 0);
+  if (normalizedCharts.length === 0) {
+    return sha256Hex(`${normalizedGarment}:no-chart`);
+  }
+  return sha256Hex(`${normalizedGarment}:${normalizedCharts.join(':')}`);
+}
+
+export function resolveSizeChartImages(input: VlmAnalyzeInput): ValidatedImagePayload[] {
+  if (Array.isArray(input.sizeChartImages) && input.sizeChartImages.length > 0) {
+    return input.sizeChartImages.slice(0, MAX_SIZE_CHART_IMAGES);
+  }
+  return input.sizeChartImage ? [input.sizeChartImage] : [];
 }
 
 function detectMimeFromMagicBytes(bytes: Uint8Array): AllowedVlmImageMime | null {
@@ -1210,7 +1230,7 @@ const MOCK_TEMPLATES: readonly MockTemplateSeed[] = [
 function analyzeWithMockEngine(input: VlmAnalyzeInput): ParsedGarmentSpecs {
   const hashByte = Number.parseInt(input.garmentImage.sha256.slice(0, 2), 16) || 0;
   const seed = MOCK_TEMPLATES[hashByte % MOCK_TEMPLATES.length];
-  const hasChart = Boolean(input.sizeChartImage);
+  const hasChart = resolveSizeChartImages(input).length > 0;
   const resolvedColor = cleanText(input.clientHintColor, seed.defaultColor, 24);
 
   return sanitizeParsedGarmentSpecs(
@@ -1241,13 +1261,16 @@ function analyzeWithMockEngine(input: VlmAnalyzeInput): ParsedGarmentSpecs {
   );
 }
 
-function buildVlmExtractionPrompt(hasSizeChartImage: boolean, clientHintColor?: string | null): string {
+function buildVlmExtractionPrompt(sizeChartCount: number, clientHintColor?: string | null): string {
   const colorHintClause = clientHintColor
     ? `前端画布测得的图像中心参考色调为「${cleanText(clientHintColor, '', 20)}」，请以图片真实服装主体颜色为准。`
     : '';
 
+  const hasSizeChartImage = sizeChartCount > 0;
   const chartInstruction = hasSizeChartImage
-    ? '第 1 张图是商品款式图，第 2 张图是商家的「尺码表 / 面料成分截图」。请务必 OCR 提取第 2 张图中的真实平铺尺码矩阵（统一换算为厘米 cm；若标注半胸围/1/2胸围请乘以 2 转为整圈周长 cm；若建议体重单位为“斤”请除以 2 转为 kg）以及真实面料成分百分比。'
+    ? sizeChartCount === 1
+      ? '第 1 张图是商品款式图，第 2 张图是商家的「尺码表 / 面料成分截图」。请务必 OCR 提取第 2 张图中的真实平铺尺码矩阵（统一换算为厘米 cm；若标注半胸围/1/2胸围请乘以 2 转为整圈周长 cm；若建议体重单位为“斤”请除以 2 转为 kg）以及真实面料成分百分比。'
+      : `第 1 张图是商品款式图，第 2~${sizeChartCount + 1} 张图共 ${sizeChartCount} 张均为商家的「尺码表 / 面料成分 / 水洗标截图」。请综合全部附图 OCR 合并提取完整的真实平铺尺码矩阵（统一换算为厘米 cm；若标注半胸围/1/2胸围请乘以 2 转为整圈周长 cm；若建议体重单位为“斤”请除以 2 转为 kg）以及真实面料成分百分比。`
     : '本次仅提供第 1 张商品款式图（用户跳过了尺码表）。请根据款式图准确识别品类、版型、领型袖型、颜色、工艺细节及大致面料质感，并将 sizeChart 置为空数组 `[]`。';
 
   return [
@@ -1349,14 +1372,15 @@ async function analyzeWithOpenAiCompatibleVlm(
     );
   }
 
-  const hasChart = Boolean(input.sizeChartImage);
+  const chartImages = resolveSizeChartImages(input);
+  const hasChart = chartImages.length > 0;
   const contentParts: Array<
     | { type: 'text'; text: string }
     | { type: 'image_url'; image_url: { url: string } }
   > = [
     {
       type: 'text',
-      text: buildVlmExtractionPrompt(hasChart, input.clientHintColor),
+      text: buildVlmExtractionPrompt(chartImages.length, input.clientHintColor),
     },
     {
       type: 'image_url',
@@ -1364,10 +1388,10 @@ async function analyzeWithOpenAiCompatibleVlm(
     },
   ];
 
-  if (input.sizeChartImage) {
+  for (const chartImg of chartImages) {
     contentParts.push({
       type: 'image_url',
-      image_url: { url: input.sizeChartImage.canonicalDataUrl },
+      image_url: { url: chartImg.canonicalDataUrl },
     });
   }
 

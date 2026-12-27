@@ -18,6 +18,8 @@ let db: PrismaClient;
 let cleanupDb: (() => Promise<void>) | null = null;
 
 before(async () => {
+  process.env.VLM_PROVIDER = 'mock';
+  process.env.TRYON_PROVIDER = 'mock';
   const isolated = await createIsolatedTestDatabase('fitcheck-day1-test-');
   db = isolated.db;
   cleanupDb = isolated.cleanup;

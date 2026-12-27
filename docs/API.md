@@ -138,12 +138,13 @@
 ### `GET /api/analyze?limit=16`（需登录）
 - **成功 `200`**（`Cache-Control: no-store, max-age=0`）：`{ "analyses": SerializedGarmentAnalysis[] }`（`limit` 自动钳制在 `1..50`，仅返回当前登录用户记录，按创建时间倒序）。
 
-### `POST /api/analyze`（需登录，同源 JSON ≤ 6MB）
+### `POST /api/analyze`（需登录，同源 JSON ≤ 12MB）
 - **请求体**（严格白名单字段，未知字段返回 `400 UNEXPECTED_FIELD`）：
   ```json
   {
     "garmentImageDataUrl": "data:image/jpeg;base64,...",
-    "sizeChartImageDataUrl": "data:image/png;base64,... (可选，跳过传 null 或省略)",
+    "sizeChartImageDataUrl": "data:image/png;base64,... (可选，单图向后兼容，跳过传 null 或省略)",
+    "sizeChartImageDataUrls": ["data:image/png;base64,... (可选，最多 4 张尺码表/面料/水洗标截图)"],
     "platformTag": "淘宝 | 拼多多 | 小红书 | 抖音 | 京东 | 其他 (可选，≤24字符)",
     "priceCny": 199.0,
     "clientHintColor": "浅蓝 (可选)",
