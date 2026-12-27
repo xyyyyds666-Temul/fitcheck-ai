@@ -9,7 +9,8 @@
     "start": "next start",
     "typecheck": "prisma generate && next typegen && tsc --noEmit",
     "db:push": "prisma generate && prisma db push",
-    "test": "tsx --test --test-concurrency=1 tests/*.test.mts"
+    "test": "tsx --test --test-concurrency=1 tests/*.test.mts",
+    "eval": "tsx evals/run_eval.mts"
   },
   "dependencies": {
     "@prisma/client": "6.19.3",

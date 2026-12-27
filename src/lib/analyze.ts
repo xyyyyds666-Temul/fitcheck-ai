@@ -1,7 +1,16 @@
 import type { GarmentAnalysis, PrismaClient } from '@prisma/client';
 import { getPrismaClient } from './db';
-import type { WardrobeCategory } from './profile-shared';
 import {
+  type EvaluatedFitReport,
+  type FitBodyProfileInput,
+  type FitDimensionCheck,
+  type FitStyleMemory,
+  type FitWardrobeItemInput,
+  evaluateGarmentFit,
+} from './fit-engine';
+import { WARDROBE_CATEGORIES, type WardrobeCategory } from './profile-shared';
+import {
+  MAX_SIZE_CHART_IMAGES,
   type ParsedGarmentSpecs,
   VLM_SPECS_PARSER_VERSION,
   VlmAnalyzerError,
@@ -18,15 +27,7 @@ import { type VlmProviderKind, getDailyLiveVlmCap } from './quota';
 
 export { PLATFORM_TAG_OPTIONS } from './analyze-shared';
 
-export interface PreliminaryFitReport {
-  schemaVersion: 1;
-  stage: 'day3_specs_ready' | 'day4_evaluated';
-  recommendedSize: string | null;
-  summaryHeadline: string;
-  roastWarnings: string[];
-  sizeChartReady: boolean;
-  isSimulatedData?: boolean;
-}
+export type PreliminaryFitReport = EvaluatedFitReport;
 
 export interface SerializedGarmentAnalysis {
   id: string;
@@ -56,6 +57,7 @@ export interface AnalyzeGarmentOptions {
 const ALLOWED_ANALYZE_KEYS = new Set([
   'garmentImageDataUrl',
   'sizeChartImageDataUrl',
+  'sizeChartImageDataUrls',
   'platformTag',
   'priceCny',
   'clientHintColor',
@@ -196,7 +198,73 @@ function buildDay3PreliminaryFitReport(specs: ParsedGarmentSpecs): PreliminaryFi
         specs.sizeChartSource === 'mock_from_chart') &&
       specs.sizeChart.length > 0,
     ...(isSimulated ? { isSimulatedData: true } : {}),
+    dimensionChecks: [],
+    proportionNote: null,
+    wardrobeMatchSuggestions: [],
+    styleMemoryHits: [],
   };
+}
+
+function parseFitStyleMemory(rawJson: string | null | undefined): FitStyleMemory {
+  if (!rawJson) return { liked: [], avoid: [] };
+  try {
+    const parsed = JSON.parse(rawJson) as { liked?: unknown; avoid?: unknown };
+    const liked = Array.isArray(parsed.liked)
+      ? parsed.liked.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+      : [];
+    const avoid = Array.isArray(parsed.avoid)
+      ? parsed.avoid.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+      : [];
+    return { liked, avoid };
+  } catch {
+    return { liked: [], avoid: [] };
+  }
+}
+
+const VALID_WARDROBE_CATEGORY_SET = new Set<string>(WARDROBE_CATEGORIES);
+
+async function loadUserFitContext(
+  db: PrismaClient,
+  userId: string,
+): Promise<{
+  bodyProfile: FitBodyProfileInput | null;
+  wardrobeItems: FitWardrobeItemInput[];
+}> {
+  const [profileRow, wardrobeRows] = await Promise.all([
+    db.bodyProfile.findUnique({ where: { userId } }),
+    db.wardrobeItem.findMany({
+      where: { userId },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    }),
+  ]);
+
+  const bodyProfile: FitBodyProfileInput | null = profileRow
+    ? {
+        heightCm: profileRow.heightCm,
+        weightKg: profileRow.weightKg,
+        chestCm: profileRow.chestCm,
+        waistCm: profileRow.waistCm,
+        hipCm: profileRow.hipCm,
+        shoulderCm: profileRow.shoulderCm,
+        bodyShape: profileRow.bodyShape,
+        skinTone: profileRow.skinTone,
+        styleMemory: parseFitStyleMemory(profileRow.styleMemoryJson),
+      }
+    : null;
+
+  const wardrobeItems: FitWardrobeItemInput[] = wardrobeRows.map(item => ({
+    id: item.id,
+    name: item.name,
+    category: (VALID_WARDROBE_CATEGORY_SET.has(item.category)
+      ? item.category
+      : 'top') as WardrobeCategory,
+    color: item.color,
+    fitStyle: item.fitStyle,
+    season: item.season,
+    summaryText: item.summaryText,
+  }));
+
+  return { bodyProfile, wardrobeItems };
 }
 
 function safeParseStoredSpecs(rawJson: string): ParsedGarmentSpecs | null {
@@ -255,6 +323,27 @@ function safeParseStoredFitReport(
           : fallbackSpecs.riskHintsFromVisual,
         sizeChartReady: Boolean(parsed.sizeChartReady),
         ...(isSimulated ? { isSimulatedData: true } : {}),
+        ...(parsed.estimatedMeasurements === true ? { estimatedMeasurements: true } : {}),
+        dimensionChecks: Array.isArray(parsed.dimensionChecks)
+          ? parsed.dimensionChecks.filter(
+              (c): c is FitDimensionCheck =>
+                Boolean(c) &&
+                typeof c === 'object' &&
+                typeof (c as FitDimensionCheck).dimension === 'string' &&
+                typeof (c as FitDimensionCheck).label === 'string' &&
+                typeof (c as FitDimensionCheck).easeCm === 'number',
+            )
+          : [],
+        proportionNote:
+          typeof parsed.proportionNote === 'string' ? parsed.proportionNote : null,
+        wardrobeMatchSuggestions: Array.isArray(parsed.wardrobeMatchSuggestions)
+          ? parsed.wardrobeMatchSuggestions
+              .filter((x): x is string => typeof x === 'string')
+              .slice(0, 5)
+          : [],
+        styleMemoryHits: Array.isArray(parsed.styleMemoryHits)
+          ? parsed.styleMemoryHits.filter((x): x is string => typeof x === 'string').slice(0, 6)
+          : [],
       };
     }
   } catch {
@@ -553,13 +642,41 @@ export async function analyzeGarmentForUser(
 
   const garmentImage = parseAndValidateImageDataUrl(payload.garmentImageDataUrl, '衣服款式截图');
 
-  const hasChartField =
+  const rawChartUrls: unknown[] = [];
+  if (payload.sizeChartImageDataUrls !== undefined && payload.sizeChartImageDataUrls !== null) {
+    if (!Array.isArray(payload.sizeChartImageDataUrls)) {
+      throw new VlmAnalyzerError(
+        'INVALID_SIZE_CHART_LIST',
+        '尺码表/面料截图列表格式无效，请重新选择图片',
+        400,
+      );
+    }
+    for (const item of payload.sizeChartImageDataUrls) {
+      if (item === null || item === '') continue;
+      rawChartUrls.push(item);
+    }
+  } else if (
     payload.sizeChartImageDataUrl !== undefined &&
     payload.sizeChartImageDataUrl !== null &&
-    payload.sizeChartImageDataUrl !== '';
-  const sizeChartImage = hasChartField
-    ? parseAndValidateImageDataUrl(payload.sizeChartImageDataUrl, '尺码表/面料截图')
-    : null;
+    payload.sizeChartImageDataUrl !== ''
+  ) {
+    rawChartUrls.push(payload.sizeChartImageDataUrl);
+  }
+
+  if (rawChartUrls.length > MAX_SIZE_CHART_IMAGES) {
+    throw new VlmAnalyzerError(
+      'TOO_MANY_SIZE_CHART_IMAGES',
+      `尺码表/面料截图最多支持同时上传 ${MAX_SIZE_CHART_IMAGES} 张，请精简后再试`,
+      400,
+    );
+  }
+
+  const sizeChartImages = rawChartUrls.map((url, idx) =>
+    parseAndValidateImageDataUrl(
+      url,
+      rawChartUrls.length === 1 ? '尺码表/面料截图' : `第 ${idx + 1} 张尺码表/面料截图`,
+    ),
+  );
 
   const platformTag = normalizePlatformTag(payload.platformTag);
   const priceCny = normalizePriceCny(payload.priceCny);
@@ -572,7 +689,7 @@ export async function analyzeGarmentForUser(
 
   const compositeSha256 = computeCompositeAnalysisSha256(
     garmentImage.sha256,
-    sizeChartImage?.sha256 ?? null,
+    sizeChartImages.map(img => img.sha256),
   );
 
   const db = options.db ?? getPrismaClient();
@@ -597,26 +714,47 @@ export async function analyzeGarmentForUser(
       cachedSpecs.analyzerMeta.parserVersion === VLM_SPECS_PARSER_VERSION;
 
     if (cachedSpecs && cacheContextMatches) {
-      const metadataPatch: { platformTag?: string | null; priceCny?: number | null } = {};
+      // Always re-evaluate deterministic fit report against the user's latest BodyProfile & WardrobeItems (0ms CPU, 0 upstream AI calls).
+      const fitCtx = await loadUserFitContext(db, userId);
+      const { fitReport: freshFitReport, wardrobeScore: freshWardrobeScore } = evaluateGarmentFit(
+        cachedSpecs,
+        fitCtx.bodyProfile,
+        fitCtx.wardrobeItems,
+      );
+      const freshFitReportJson = JSON.stringify(freshFitReport);
+
+      const updatePatch: {
+        platformTag?: string | null;
+        priceCny?: number | null;
+        fitReportJson?: string;
+        wardrobeScore?: number;
+      } = {};
       if (platformTag !== undefined && platformTag !== existing.platformTag) {
-        metadataPatch.platformTag = platformTag;
+        updatePatch.platformTag = platformTag;
       }
       if (priceCny !== undefined && priceCny !== existing.priceCny) {
-        metadataPatch.priceCny = priceCny;
+        updatePatch.priceCny = priceCny;
+      }
+      if (
+        freshFitReportJson !== existing.fitReportJson ||
+        freshWardrobeScore !== existing.wardrobeScore
+      ) {
+        updatePatch.fitReportJson = freshFitReportJson;
+        updatePatch.wardrobeScore = freshWardrobeScore;
       }
 
-      if (Object.keys(metadataPatch).length > 0) {
-        const updatedMetaRow = await db.garmentAnalysis.update({
+      if (Object.keys(updatePatch).length > 0) {
+        const updatedRow = await db.garmentAnalysis.update({
           where: {
             userId_imageSha256: {
               userId,
               imageSha256: compositeSha256,
             },
           },
-          data: metadataPatch,
+          data: updatePatch,
         });
         return {
-          analysis: serializeGarmentAnalysis(updatedMetaRow),
+          analysis: serializeGarmentAnalysis(updatedRow),
           cacheHit: true,
         };
       }
@@ -642,7 +780,8 @@ export async function analyzeGarmentForUser(
   try {
     parsedSpecs = await analyzeGarmentWithVlm({
       garmentImage,
-      sizeChartImage,
+      sizeChartImage: sizeChartImages[0] ?? null,
+      sizeChartImages,
       clientHintColor,
       provider: effectiveProvider,
       byokApiKey,
@@ -663,7 +802,12 @@ export async function analyzeGarmentForUser(
     throw err;
   }
 
-  const fitReport = buildDay3PreliminaryFitReport(parsedSpecs);
+  const fitCtx = await loadUserFitContext(db, userId);
+  const { fitReport, wardrobeScore } = evaluateGarmentFit(
+    parsedSpecs,
+    fitCtx.bodyProfile,
+    fitCtx.wardrobeItems,
+  );
 
   let saved: GarmentAnalysis;
   try {
@@ -683,7 +827,7 @@ export async function analyzeGarmentForUser(
         category: parsedSpecs.category,
         parsedSpecsJson: JSON.stringify(parsedSpecs),
         fitReportJson: JSON.stringify(fitReport),
-        wardrobeScore: 0,
+        wardrobeScore,
       },
       update: {
         title: parsedSpecs.garmentName,
@@ -692,6 +836,7 @@ export async function analyzeGarmentForUser(
         category: parsedSpecs.category,
         parsedSpecsJson: JSON.stringify(parsedSpecs),
         fitReportJson: JSON.stringify(fitReport),
+        wardrobeScore,
         createdAt: new Date(),
       },
     });
@@ -711,6 +856,7 @@ export async function analyzeGarmentForUser(
           category: parsedSpecs.category,
           parsedSpecsJson: JSON.stringify(parsedSpecs),
           fitReportJson: JSON.stringify(fitReport),
+          wardrobeScore,
           createdAt: new Date(),
         },
       });
@@ -731,12 +877,27 @@ export async function listUserGarmentAnalyses(
   db: PrismaClient = getPrismaClient(),
 ): Promise<SerializedGarmentAnalysis[]> {
   const safeLimit = Math.max(1, Math.min(50, Math.trunc(limit)));
-  const rows = await db.garmentAnalysis.findMany({
-    where: { userId },
-    orderBy: { createdAt: 'desc' },
-    take: safeLimit,
+  const [rows, fitCtx] = await Promise.all([
+    db.garmentAnalysis.findMany({
+      where: { userId },
+      orderBy: { createdAt: 'desc' },
+      take: safeLimit,
+    }),
+    loadUserFitContext(db, userId),
+  ]);
+  return rows.map(row => {
+    const serialized = serializeGarmentAnalysis(row);
+    const { fitReport, wardrobeScore } = evaluateGarmentFit(
+      serialized.parsedSpecs,
+      fitCtx.bodyProfile,
+      fitCtx.wardrobeItems,
+    );
+    return {
+      ...serialized,
+      fitReport,
+      wardrobeScore,
+    };
   });
-  return rows.map(serializeGarmentAnalysis);
 }
 
 export async function deleteUserGarmentAnalysis(

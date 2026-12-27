@@ -84,7 +84,7 @@ export default async function HomePage() {
               剩余免费试穿生图：<span className="text-base font-bold text-orange-700">{quota.freeTryOnCreditsRemaining}</span> 次
             </div>
             <div className="mt-0.5 text-amber-800">
-              尺码测算 & 毒舌避雷体检：免费不限次 · 支持 BYOK 自带密钥续用
+              尺码测算 & 毒舌避雷体检：免费不限次 · 统一走站长预置 API，无需用户自填密钥
             </div>
           </div>
         </div>

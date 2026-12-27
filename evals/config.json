@@ -1,0 +1,8 @@
+{
+  "engineVersion": "fit-engine-v1",
+  "thresholds": {
+    "sizeAccuracy": 0.85,
+    "roastHitRate": 0.80
+  },
+  "notes": "纯确定性尺码与毒舌规则基准评测配置；dev 用于规则调优，holdout 严格仅作验收不参与调参或写入 prompt。"
+}

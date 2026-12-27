@@ -33,7 +33,7 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 ## 三、隐私、成本与测试边界（C 档安全红线）
 
 - **账号隔离与原图零落盘**：所有业务数据严格按服务端会话 `userId` 隔离；用户全身照、遮脸照及试穿成片实体**仅存浏览器本地 `IndexedDB`**，服务端仅在内存中临时转发推理请求，严禁落盘或传云端存储；必须保障「一键彻底销毁」零残留。
-- **漏斗省钱与防漂移**：高频识衣、尺码测算、毒舌避雷与衣橱百搭必须走免费多模态（`GLM-4V-Flash` / `Mock`）+ 确定性尺码引擎 + SHA-256 缓存去重，严禁自动触发付费生图；试穿叠穿始终基于「原始人物底座 + 当前激活槽位单品」合成（防人脸漂移），默认 `VLM_PROVIDER=mock`、`TRYON_PROVIDER=mock`，严格执行免费额度原子扣减、`DAILY_LIVE_*_CAP` 全局日上限与 BYOK 兜底。
+- **漏斗省钱与防漂移**：高频识衣、尺码测算、毒舌避雷与衣橱百搭必须走免费多模态（`GLM-4V-Flash` / `Mock`）+ 确定性尺码引擎 + SHA-256 缓存去重，严禁自动触发付费生图；试穿叠穿始终基于「原始人物底座 + 当前激活槽位单品」合成（防人脸漂移）。**早期小规模试用阶段统一使用服务端 `.env` 预置的平台 API Key（前端默认隐藏用户自填 BYOK 入口，免打扰普通用户）**，默认仍以 `VLM_PROVIDER=mock`、`TRYON_PROVIDER=mock` 跑测试，严格执行免费额度原子扣减与 `DAILY_LIVE_*_CAP` 全局日上限；后端保留 BYOK 兼容能力作为未来用户放量后的可选开关。
 - **测试与评测环境隔离**：`npm test` 中外部 AI 接口一律 mock，数据库一律使用 `tests/helpers/test-db.mts` 独立临时库（严禁碰 `dev.db` 或生产库）；`evals/` 评测必须使用独立评测库与 `.env.eval` 专用 Key，不塞进 `npm test`。
 
 ## 四、禁止事项与已知坑（每踩一次追加一条）
