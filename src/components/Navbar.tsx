@@ -15,9 +15,38 @@ export function Navbar({ user }: NavbarProps) {
   const router = useRouter();
   const [loggingOut, setLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
+  const [liveDailyCredits, setLiveDailyCredits] = useState<number | null>(null);
 
   const userId = user?.id ?? null;
   const userPrivacyMode = user?.privacyMode ?? null;
+
+  useEffect(() => {
+    if (!userId) {
+      setLiveDailyCredits(null);
+      return;
+    }
+    let cancelled = false;
+    void fetch('/api/quota', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { quota?: { dailyFreeTryOnRemaining?: number } } | null) => {
+        if (!cancelled && typeof data?.quota?.dailyFreeTryOnRemaining === 'number') {
+          setLiveDailyCredits(data.quota.dailyFreeTryOnRemaining);
+        }
+      })
+      .catch(() => {});
+
+    function onQuotaUpdated(e: Event) {
+      const detail = (e as CustomEvent<{ remaining?: number }>).detail;
+      if (typeof detail?.remaining === 'number') {
+        setLiveDailyCredits(detail.remaining);
+      }
+    }
+    window.addEventListener('fitcheck:quota-updated', onQuotaUpdated);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('fitcheck:quota-updated', onQuotaUpdated);
+    };
+  }, [userId]);
 
   // Global cross-page recovery: if a privacy-tier downgrade (`L3 -> L1` or `L3 -> L2`) was interrupted
   // by tab close, refresh, or navigation to `/` before local cleanup finished, reconcile automatically on any page load.
@@ -88,8 +117,10 @@ export function Navbar({ user }: NavbarProps) {
                 className="flex items-center gap-1.5 rounded-full border border-amber-300/80 bg-amber-50 px-3 py-1 text-xs font-medium text-amber-950"
                 title="尺码与毒舌避雷体检永久免费；试穿生图按次消耗免费额度"
               >
-                <span>免费试穿额度</span>
-                <strong className="font-bold text-orange-700">{user.freeTryOnCredits} 次</strong>
+                <span>今日免费试穿</span>
+                <strong className="font-bold text-orange-700">
+                  {liveDailyCredits ?? user.freeTryOnCredits} 次
+                </strong>
               </div>
               <span className="hidden text-sm font-medium text-zinc-700 sm:inline">
                 {user.username}

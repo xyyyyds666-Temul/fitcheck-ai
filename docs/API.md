@@ -58,6 +58,9 @@
   "QuotaSummary": {
     "userId": "cuid",
     "freeTryOnCreditsRemaining": 3,
+    "dailyFreeTryOnLimit": 3,
+    "dailyFreeTryOnRemaining": 3,
+    "dailyFreeResetTimezone": "Asia/Shanghai",
     "freeAnalysisUnlimited": true,
     "byokSupported": true,
     "vlmProvider": "mock | zhipu | dashscope",
@@ -210,11 +213,12 @@
 
 ---
 
-## 五、按需试穿生图与槽位叠穿接口（Day 5 待落地契约）
+## 五、按需试穿生图与槽位叠穿接口（Day 5 契约）
 
 ### `POST /api/tryon`（需登录，同源 JSON ≤ 10MB）
 - **防漂移原则**：前端每次提交的人物底座必须是 **原始人物底座**（L1 预置素体 / L2 本地遮脸底座 / L3 本地真人全身底座），结合当前激活槽位单品一次性合成，**禁止把上一轮试穿结果图作为人物底座二次送模**。
-- **请求体（白名单字段）**：
+- **独立 Key 隔离原则**：试穿适配层仅读取独立的 `TRYON_DASHSCOPE_API_KEY` / `TRYON_VOLCENGINE_API_KEY`，**严禁复用识衣模型的 `DASHSCOPE_API_KEY` 或 `ZHIPU_API_KEY`**。
+- **请求体（严格白名单字段，未知字段返回 `400 UNEXPECTED_FIELD`）**：
   ```json
   {
     "avatarSource": "L1_PRESET | L2_BLUR_FACE | L3_FULL_LOCAL",
@@ -226,23 +230,40 @@
       "outerwear": null,
       "accessory": null
     },
-    "byokApiKey": "可选，免费额度用尽或自愿走个人百炼/火山 Key 时透传",
+    "byokApiKey": "可选，当日免费额度用尽或自愿走个人百炼/火山 Key 时透传（仅当次内存转发绝不落库）",
     "byokProvider": "dashscope | volcengine (可选，需配对 byokApiKey)"
   }
   ```
 - **额度与防刷规则**：
-  - 消耗平台赠送额度时：必须通过单条条件 SQL 原子扣减 `User.freeTryOnCredits`（`WHERE id = ? AND freeTryOnCredits > 0`）并校验实模 `DAILY_LIVE_TRYON_CAP` 成功后才发起调用；明确未计费错误回滚额度，额度为 `0` 且无 `byokApiKey` 时返回 `402/403 FREE_TRYON_CREDITS_EXHAUSTED`。
+  - 每账户**每日 3 次免费试穿额度**（按北京时间 `Asia/Shanghai` 自然日重置），复用 `LiveUsageCounter` 单向哈希日维度计数键做单条条件 SQL 原子预扣，防止并发超扣与删号重注绕过。
+  - 非 `mock` 且未传 `byokApiKey` 时，同步原子预扣全局 `DAILY_LIVE_TRYON_CAP`；达上限返回 `429 LIVE_TRYON_DAILY_CAP_REACHED`。
+  - 明确未计费错误（缺 Key、鉴权失败、参数错、明确拒单/限流、连接失败）回滚预扣额度与全局槽位；超时或 HTTP 200 后解析失败属“计费不确定”，保守保留当日全局 `DAILY_LIVE_TRYON_CAP` 计数。
+  - 当日免费额度为 `0` 且无 `byokApiKey` 时返回 `402 DAILY_FREE_TRYON_CREDITS_EXHAUSTED`（前端弹出 BYOK 双选弹窗：① 填个人试穿 Key 继续 / ② 浏览器本地 Canvas 简易兜底预览）。
 - **成功 `200`**（返回生成图片 Data URL 供浏览器直接写入本地 `IndexedDB`，服务端零落盘）：
   ```json
   {
     "ok": true,
-    "resultImageDataUrl": "data:image/png;base64,...",
+    "resultImageDataUrl": "data:image/svg+xml;base64,... | data:image/png;base64,...",
     "provider": "mock | dashscope | volcengine",
+    "model": "fitcheck-mock-tryon-v1 | aitryon-plus | doubao-seedream-5-0-pro-260628",
     "usedByok": false,
     "freeTryOnCreditsRemaining": 2,
+    "dailyFreeTryOnLimit": 3,
+    "dailyFreeResetTimezone": "Asia/Shanghai",
     "accessoryTip": "全身视角下细小耳环/项链建议切半身特写展示（当含细小配饰时返回）"
   }
   ```
+- **常见错误码**：
+  - `400`：`UNEXPECTED_FIELD`、`INVALID_AVATAR_SOURCE`、`INVALID_PRESET_AVATAR`、`AVATAR_IMAGE_REQUIRED`、`NO_ACTIVE_SLOTS`、`INVALID_SLOT`、`INVALID_BYOK_KEY`、`INVALID_BYOK_PROVIDER`、`BYOK_KEY_REQUIRED_FOR_OVERRIDE`、各类图片校验错误；
+  - `401`：`UNAUTHORIZED`、`UPSTREAM_AUTH_FAILED`；
+  - `402`：`DAILY_FREE_TRYON_CREDITS_EXHAUSTED`；
+  - `403`：CSRF 同源拒绝或 `ANALYSIS_FORBIDDEN`；
+  - `404`：`ANALYSIS_NOT_FOUND`（槽位关联的 `analysisId` 不存在或不属于当前用户）；
+  - `413`：`PAYLOAD_TOO_LARGE` / `IMAGE_TOO_LARGE`；
+  - `415`：`UNSUPPORTED_MEDIA_TYPE`；
+  - `429`：`LIVE_TRYON_DAILY_CAP_REACHED`、`UPSTREAM_RATE_LIMITED`；
+  - `503`：`MISSING_TRYON_API_KEY`；
+  - `502 / 504`：`UPSTREAM_HTTP_ERROR`、`UPSTREAM_PARSE_ERROR`、`UPSTREAM_TIMEOUT` 等。
 
 ---
 

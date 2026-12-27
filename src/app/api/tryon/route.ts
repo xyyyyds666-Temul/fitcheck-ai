@@ -1,0 +1,38 @@
+import { NextResponse } from 'next/server';
+import { requireApiUser } from '@/lib/auth';
+import { TryOnProviderError } from '@/lib/providers/tryon-provider';
+import { runTryOnForUser } from '@/lib/tryon';
+import { readBoundedJsonBody, verifySameOriginMutation } from '@/lib/security';
+
+const MAX_TRYON_JSON_BYTES = 10 * 1024 * 1024; // 10 MB per API contract
+
+const NO_STORE_HEADERS = {
+  'Cache-Control': 'no-store, max-age=0',
+};
+
+export async function POST(request: Request) {
+  const csrfDenied = verifySameOriginMutation(request, { requireJsonContentType: true });
+  if (csrfDenied) return csrfDenied;
+
+  const auth = await requireApiUser(request);
+  if (auth.response) return auth.response;
+
+  const parsed = await readBoundedJsonBody(request, MAX_TRYON_JSON_BYTES);
+  if (!parsed.ok) return parsed.response;
+
+  try {
+    const result = await runTryOnForUser(auth.user.id, parsed.data);
+    return NextResponse.json(result, { status: 200, headers: NO_STORE_HEADERS });
+  } catch (err) {
+    if (err instanceof TryOnProviderError) {
+      return NextResponse.json(
+        { error: err.code, message: err.message },
+        { status: err.statusCode, headers: NO_STORE_HEADERS },
+      );
+    }
+    return NextResponse.json(
+      { error: 'INTERNAL_ERROR', message: '试穿生成失败，请稍后重试' },
+      { status: 500, headers: NO_STORE_HEADERS },
+    );
+  }
+}

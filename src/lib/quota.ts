@@ -1,11 +1,19 @@
+import { createHash } from 'node:crypto';
+import type { PrismaClient } from '@prisma/client';
 import type { PublicUser } from './auth';
+import { getPrismaClient } from './db';
 
 export type VlmProviderKind = 'mock' | 'zhipu' | 'dashscope';
 export type TryOnProviderKind = 'mock' | 'dashscope' | 'volcengine';
 
+export const DAILY_FREE_RESET_TIMEZONE = 'Asia/Shanghai';
+
 export interface QuotaSummary {
   userId: string;
   freeTryOnCreditsRemaining: number;
+  dailyFreeTryOnLimit: number;
+  dailyFreeTryOnRemaining: number;
+  dailyFreeResetTimezone: typeof DAILY_FREE_RESET_TIMEZONE;
   freeAnalysisUnlimited: true;
   byokSupported: true;
   vlmProvider: VlmProviderKind;
@@ -41,14 +49,96 @@ export function getDailyLiveVlmCap(): number {
   return parsed;
 }
 
-export function buildQuotaSummary(user: PublicUser): QuotaSummary {
+export function getDailyFreeTryOnLimit(): number {
+  const parsed = Number.parseInt(process.env.DAILY_FREE_TRYON_LIMIT ?? '3', 10);
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 50) return 3;
+  return parsed;
+}
+
+const shanghaiDayFormatter = new Intl.DateTimeFormat('en-CA', {
+  timeZone: DAILY_FREE_RESET_TIMEZONE,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+export function formatShanghaiDayKey(nowMs: number = Date.now()): string {
+  const parts = shanghaiDayFormatter.formatToParts(new Date(nowMs));
+  const year = parts.find((p) => p.type === 'year')?.value ?? '1970';
+  const month = parts.find((p) => p.type === 'month')?.value ?? '01';
+  const day = parts.find((p) => p.type === 'day')?.value ?? '01';
+  return `${year}-${month}-${day}`;
+}
+
+export function getUserDailyTryOnScopeKey(
+  identityKey: string,
+  dayKey: string = formatShanghaiDayKey(),
+): string {
+  const normalized = identityKey.trim().toLowerCase();
+  const digest = createHash('sha256')
+    .update(`fitcheck:tryon:identity:${normalized}`, 'utf8')
+    .digest('hex')
+    .slice(0, 32);
+  return `tryon:user:${digest}:${dayKey}`;
+}
+
+export async function getUserDailyFreeTryOnUsage(
+  userIdOrEmail: string,
+  db: PrismaClient = getPrismaClient(),
+  nowMs: number = Date.now(),
+  emailOverride?: string | null,
+): Promise<{ dayKey: string; limit: number; used: number; remaining: number }> {
+  const dayKey = formatShanghaiDayKey(nowMs);
+  const limit = getDailyFreeTryOnLimit();
+  const identityKey =
+    emailOverride && emailOverride.trim()
+      ? `email:${emailOverride.trim().toLowerCase()}`
+      : userIdOrEmail.includes('@')
+        ? `email:${userIdOrEmail.trim().toLowerCase()}`
+        : `user:${userIdOrEmail}`;
+  const scopeKey = getUserDailyTryOnScopeKey(identityKey, dayKey);
+  const row = await db.liveUsageCounter.findUnique({
+    where: { scopeKey },
+    select: { usedCount: true },
+  });
+  const used = Math.max(0, row?.usedCount ?? 0);
+  return {
+    dayKey,
+    limit,
+    used,
+    remaining: Math.max(0, limit - used),
+  };
+}
+
+export function buildQuotaSummary(
+  user: PublicUser,
+  dailyRemainingOverride?: number,
+): QuotaSummary {
+  const dailyLimit = getDailyFreeTryOnLimit();
+  const dailyRemaining =
+    typeof dailyRemainingOverride === 'number' && Number.isFinite(dailyRemainingOverride)
+      ? Math.max(0, Math.min(dailyLimit, Math.floor(dailyRemainingOverride)))
+      : dailyLimit;
+
   return {
     userId: user.id,
-    freeTryOnCreditsRemaining: Math.max(0, user.freeTryOnCredits),
+    freeTryOnCreditsRemaining: dailyRemaining,
+    dailyFreeTryOnLimit: dailyLimit,
+    dailyFreeTryOnRemaining: dailyRemaining,
+    dailyFreeResetTimezone: DAILY_FREE_RESET_TIMEZONE,
     freeAnalysisUnlimited: true,
     byokSupported: true,
     vlmProvider: parseVlmProviderEnv(process.env.VLM_PROVIDER),
     tryOnProvider: parseTryOnProviderEnv(process.env.TRYON_PROVIDER),
     dailyLiveTryOnCap: getDailyLiveTryOnCap(),
   };
+}
+
+export async function buildLiveQuotaSummary(
+  user: PublicUser,
+  db: PrismaClient = getPrismaClient(),
+  nowMs: number = Date.now(),
+): Promise<QuotaSummary> {
+  const usage = await getUserDailyFreeTryOnUsage(user.id, db, nowMs, user.email);
+  return buildQuotaSummary(user, usage.remaining);
 }

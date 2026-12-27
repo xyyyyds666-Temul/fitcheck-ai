@@ -34,6 +34,11 @@ export interface LocalResultRecord {
   key: string;
   userId: string;
   lookId?: string;
+  signature?: string;
+  providerLabel?: string;
+  usedByok?: boolean;
+  slotSummary?: string;
+  accessoryTip?: string | null;
   blob: Blob;
   updatedAt: string;
 }
@@ -352,6 +357,78 @@ export async function deleteLocalGarmentThumb(userId: string, itemId: string): P
     'readwrite',
     tx => {
       tx.objectStore('garments').delete(buildGarmentThumbKey(userId, itemId));
+    },
+    undefined,
+  );
+}
+
+export function buildTryOnResultKey(userId: string, signature: string): string {
+  return `tryon:${userId}:${signature}`;
+}
+
+export async function saveLocalTryOnResult(
+  userId: string,
+  input: {
+    signature: string;
+    blob: Blob;
+    providerLabel?: string;
+    usedByok?: boolean;
+    slotSummary?: string;
+    accessoryTip?: string | null;
+  },
+): Promise<LocalResultRecord> {
+  assertNotDestroying(userId);
+
+  const record: LocalResultRecord = {
+    key: buildTryOnResultKey(userId, input.signature),
+    userId,
+    signature: input.signature,
+    providerLabel: input.providerLabel,
+    usedByok: input.usedByok,
+    slotSummary: input.slotSummary,
+    accessoryTip: input.accessoryTip ?? null,
+    blob: input.blob,
+    updatedAt: new Date().toISOString(),
+  };
+
+  await runTransaction<void>(
+    'results',
+    'readwrite',
+    tx => {
+      assertNotDestroying(userId);
+      tx.objectStore('results').put(record);
+    },
+    undefined,
+  );
+
+  return record;
+}
+
+export async function listLocalTryOnResults(userId: string): Promise<LocalResultRecord[]> {
+  if (typeof indexedDB === 'undefined') return [];
+  const rows = await runTransaction<LocalResultRecord[]>(
+    'results',
+    'readonly',
+    (tx, setResult) => {
+      const index = tx.objectStore('results').index('by_user');
+      const req = index.getAll(IDBKeyRange.only(userId));
+      req.onsuccess = () => {
+        setResult((req.result as LocalResultRecord[] | undefined) ?? []);
+      };
+    },
+    [],
+  );
+  return rows.sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0));
+}
+
+export async function deleteLocalTryOnResult(userId: string, key: string): Promise<void> {
+  if (typeof indexedDB === 'undefined') return;
+  if (!key.startsWith(`tryon:${userId}:`)) return;
+  await runTransaction<void>(
+    'results',
+    'readwrite',
+    tx => {
+      tx.objectStore('results').delete(key);
     },
     undefined,
   );
