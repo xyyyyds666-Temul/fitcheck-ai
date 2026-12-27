@@ -1,13 +1,16 @@
 'use client';
 
+import Link from 'next/link';
 import { type ClipboardEvent, type DragEvent, useEffect, useRef, useState } from 'react';
 import {
   ACCOUNT_LIFECYCLE_CHANNEL,
   type AccountLifecycleMessage,
+  buildTryOnResultKey,
   deleteLocalTryOnResult,
   listLocalTryOnResults,
   saveLocalTryOnResult,
 } from '@/lib/idb-media';
+import { PLATFORM_TAG_OPTIONS } from '@/lib/looks-shared';
 import {
   processLocalAvatarImage,
   processLocalGarmentScreenshot,
@@ -35,12 +38,23 @@ interface SlotStateItem {
   analysisId: string | null;
 }
 
+export interface RecentAnalysisOption {
+  id: string;
+  title: string;
+  category: string;
+  platformTag: string | null;
+  priceCny: number | null;
+  recommendedSize: string | null;
+  wardrobeScore: number;
+}
+
 export interface TryOnWorkbenchProps {
   userId: string;
   initialDailyRemaining: number;
   dailyFreeLimit: number;
   defaultTryOnProvider: TryOnProviderKind;
   defaultPresetAvatarId?: string;
+  recentAnalyses?: RecentAnalysisOption[];
 }
 
 interface HistoryGalleryItem {
@@ -84,6 +98,7 @@ export function TryOnWorkbench({
   dailyFreeLimit,
   defaultTryOnProvider,
   defaultPresetAvatarId = 'female-standard-m',
+  recentAnalyses = [],
 }: TryOnWorkbenchProps) {
   const [avatarSource, setAvatarSource] = useState<TryOnAvatarSource>('L1_PRESET');
   const [presetAvatarId, setPresetAvatarId] = useState<string>(defaultPresetAvatarId);
@@ -108,6 +123,12 @@ export function TryOnWorkbench({
   const [isGenerating, setIsGenerating] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [resultImageUrl, setResultImageUrl] = useState<string | null>(null);
+  const [currentResultLocalKey, setCurrentResultLocalKey] = useState<string | null>(null);
+  const [currentResultSignature, setCurrentResultSignature] = useState<string | null>(null);
+  const [currentResultDefaultTitle, setCurrentResultDefaultTitle] = useState<string>('');
+  const [currentResultSlotsSnapshot, setCurrentResultSlotsSnapshot] = useState<
+    Record<string, { label: string; analysisId: string | null }>
+  >({});
   const [resultMeta, setResultMeta] = useState<{
     mode: 'ai' | 'local_fallback';
     providerLabel: string;
@@ -115,6 +136,16 @@ export function TryOnWorkbench({
     cacheHit?: boolean;
     accessoryTip: string | null;
   } | null>(null);
+
+  // Save to PK / Compare board modal state
+  const [showSaveModal, setShowSaveModal] = useState(false);
+  const [saveTitle, setSaveTitle] = useState('');
+  const [savePlatformTag, setSavePlatformTag] = useState<string>('淘宝');
+  const [savePriceCny, setSavePriceCny] = useState('');
+  const [savePkGroupName, setSavePkGroupName] = useState('');
+  const [isSavingLook, setIsSavingLook] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saveSuccessNotice, setSaveSuccessNotice] = useState<string | null>(null);
 
   // Client-side memory cache (never touches server disk or quota) for identical outfit re-clicks.
   const localResultCacheRef = useRef<
@@ -270,10 +301,24 @@ export function TryOnWorkbench({
       localResultCacheRef.current.delete(item.signature);
     }
     setHistoryItems((prev) => prev.filter((x) => x.key !== item.key));
+    if (currentResultLocalKey === item.key) {
+      setResultImageUrl(null);
+      setCurrentResultLocalKey(null);
+      setCurrentResultSignature(null);
+      setCurrentResultDefaultTitle('');
+      setCurrentResultSlotsSnapshot({});
+      setResultMeta(null);
+    }
   }
 
   function handleSelectHistoryItem(item: HistoryGalleryItem) {
     setResultImageUrl(item.imageUrl);
+    setCurrentResultLocalKey(item.key);
+    setCurrentResultSignature(item.signature);
+    setCurrentResultDefaultTitle(item.slotSummary || '历史试穿搭配');
+    // Historical IndexedDB entries don't carry full slot analysisIds: clear snapshot to avoid attaching unrelated current slots.
+    setCurrentResultSlotsSnapshot({});
+    setSaveSuccessNotice(null);
     setResultMeta({
       mode: 'ai',
       providerLabel: item.providerLabel,
@@ -281,6 +326,118 @@ export function TryOnWorkbench({
       cacheHit: true,
       accessoryTip: item.accessoryTip,
     });
+  }
+
+  function snapshotActiveSlots(): {
+    slotsSummary: Record<string, { label: string; analysisId: string | null }>;
+    title: string;
+  } {
+    const slotsSummary: Record<string, { label: string; analysisId: string | null }> = {};
+    const titleParts: string[] = [];
+    for (const slot of TRYON_SLOT_KEYS) {
+      const item = slots[slot];
+      if (!item) continue;
+      if (!item.imageDataUrl && !item.analysisId && !item.label.trim()) continue;
+      const label = (item.label || TRYON_SLOT_LABELS[slot]).slice(0, 60);
+      slotsSummary[slot] = {
+        label,
+        analysisId: item.analysisId ?? null,
+      };
+      titleParts.push(label);
+    }
+    return {
+      slotsSummary,
+      title: titleParts.join(' + ').slice(0, 60) || '我的试穿搭配',
+    };
+  }
+
+  function openSaveModal() {
+    if (!resultImageUrl) return;
+    const linkedIds = Object.values(currentResultSlotsSnapshot)
+      .map((s) => s.analysisId)
+      .filter((id): id is string => Boolean(id));
+    const firstLinked = linkedIds
+      .map((id) => recentAnalyses.find((a) => a.id === id))
+      .find(Boolean);
+
+    setSaveTitle(currentResultDefaultTitle || '我的试穿搭配');
+    setSavePlatformTag(firstLinked?.platformTag ?? '淘宝');
+    setSavePriceCny(firstLinked?.priceCny !== null && firstLinked?.priceCny !== undefined ? String(firstLinked.priceCny) : '');
+    setSavePkGroupName('');
+    setSaveError(null);
+    setShowSaveModal(true);
+  }
+
+  async function handleConfirmSaveLook() {
+    if (!resultImageUrl) return;
+    const trimmedTitle = saveTitle.trim();
+    if (!trimmedTitle) {
+      setSaveError('请填写试穿搭配标题');
+      return;
+    }
+
+    setIsSavingLook(true);
+    setSaveError(null);
+    setSaveSuccessNotice(null);
+    try {
+      // Always verify & persist the blob into browser IndexedDB BEFORE writing metadata to server
+      // (closes race where background IDB write failed or was still in flight).
+      const sigForSave = currentResultSignature ?? `saved-${Date.now()}`;
+      const blob = await dataUrlToBlob(resultImageUrl);
+      const saved = await saveLocalTryOnResult(userId, {
+        signature: sigForSave,
+        blob,
+        providerLabel: resultMeta?.providerLabel ?? '试穿成片',
+        usedByok: Boolean(resultMeta?.usedByok),
+        slotSummary: trimmedTitle.slice(0, 60),
+        accessoryTip: resultMeta?.accessoryTip ?? null,
+      });
+      const localImageKey = saved.key;
+      setCurrentResultLocalKey(saved.key);
+      setCurrentResultSignature(sigForSave);
+      setHistoryItems((prev) => [
+        {
+          key: saved.key,
+          signature: sigForSave,
+          imageUrl: resultImageUrl,
+          providerLabel: saved.providerLabel ?? '试穿成片',
+          usedByok: Boolean(saved.usedByok),
+          slotSummary: saved.slotSummary ?? trimmedTitle,
+          accessoryTip: saved.accessoryTip ?? null,
+          updatedAt: saved.updatedAt,
+        },
+        ...prev.filter((x) => x.key !== saved.key),
+      ]);
+
+      const parsedPrice = savePriceCny.trim() ? Number(savePriceCny.trim()) : null;
+      const res = await fetch('/api/looks', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: trimmedTitle,
+          localImageKey,
+          slots: currentResultSlotsSnapshot,
+          platformTag: savePlatformTag || null,
+          priceCny: parsedPrice,
+          pkGroupName: savePkGroupName.trim() || null,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; message?: string };
+      if (!res.ok || !data.ok) {
+        setSaveError(data.message ?? '保存到试衣库失败，请稍后重试。');
+        return;
+      }
+
+      setShowSaveModal(false);
+      setSavePlatformTag('淘宝');
+      setSavePriceCny('');
+      setSavePkGroupName('');
+      setSaveSuccessNotice('已保存到 PK / 试衣库！图片仅留在你本机浏览器，元数据和价格已归档。');
+    } catch {
+      setSaveError('保存失败：本机 IndexedDB 写入受阻或网络异常，请检查浏览器存储权限后重试。');
+    } finally {
+      setIsSavingLook(false);
+    }
   }
 
   // BYOK dual-choice modal (only opened when daily free quota is exhausted)
@@ -507,7 +664,13 @@ export function TryOnWorkbench({
     // Repeat generation for the exact same outfit + avatar base: read local cache, zero quota deduction.
     const cached = localResultCacheRef.current.get(signature);
     if (cached) {
+      const snap = snapshotActiveSlots();
       setResultImageUrl(cached.resultImageDataUrl);
+      setCurrentResultLocalKey(buildTryOnResultKey(userId, signature));
+      setCurrentResultSignature(signature);
+      setCurrentResultDefaultTitle(snap.title);
+      setCurrentResultSlotsSnapshot(snap.slotsSummary);
+      setSaveSuccessNotice(null);
       setResultMeta({
         mode: 'ai',
         providerLabel: cached.providerLabel,
@@ -663,7 +826,13 @@ export function TryOnWorkbench({
         }
       })();
 
+      const snap = snapshotActiveSlots();
       setResultImageUrl(data.resultImageDataUrl);
+      setCurrentResultLocalKey(buildTryOnResultKey(userId, signature));
+      setCurrentResultSignature(signature);
+      setCurrentResultDefaultTitle(snap.title);
+      setCurrentResultSlotsSnapshot(snap.slotsSummary);
+      setSaveSuccessNotice(null);
       if (typeof data.freeTryOnCreditsRemaining === 'number') {
         updateDailyRemaining(data.freeTryOnCreditsRemaining);
       }
@@ -711,7 +880,13 @@ export function TryOnWorkbench({
           imageDataUrl: item.imageDataUrl,
         })),
       });
+      const snap = snapshotActiveSlots();
       setResultImageUrl(dataUrl);
+      setCurrentResultLocalKey(null);
+      setCurrentResultSignature(null);
+      setCurrentResultDefaultTitle(snap.title);
+      setCurrentResultSlotsSnapshot(snap.slotsSummary);
+      setSaveSuccessNotice(null);
       setResultMeta({
         mode: 'local_fallback',
         providerLabel: LOCAL_FALLBACK_WATERMARK_TEXT,
@@ -939,6 +1114,43 @@ export function TryOnWorkbench({
                           placeholder={`备注名称（可选）`}
                           className="w-full rounded-md border border-zinc-200 bg-white px-2 py-1 text-[11px] text-zinc-800"
                         />
+                        {recentAnalyses.length > 0 ? (
+                          <select
+                            value={item?.analysisId ?? ''}
+                            onChange={(e) => {
+                              const nextId = e.target.value || null;
+                              const matched = nextId
+                                ? recentAnalyses.find((a) => a.id === nextId)
+                                : null;
+                              setSlots((prev) => {
+                                const cur = prev[slot];
+                                if (!cur && !nextId) return prev;
+                                return {
+                                  ...prev,
+                                  [slot]: {
+                                    label:
+                                      cur?.label ||
+                                      matched?.title ||
+                                      TRYON_SLOT_LABELS[slot],
+                                    imageDataUrl: cur?.imageDataUrl ?? null,
+                                    analysisId: nextId,
+                                  },
+                                };
+                              });
+                            }}
+                            onClick={(e) => e.stopPropagation()}
+                            className="w-full rounded-md border border-zinc-200 bg-white px-1.5 py-1 text-[10px] text-zinc-700"
+                          >
+                            <option value="">关联体检记录（选填，用于 PK 与记忆）</option>
+                            {recentAnalyses.map((a) => (
+                              <option key={a.id} value={a.id}>
+                                {a.title}
+                                {a.recommendedSize ? ` · ${a.recommendedSize}` : ''}
+                                {` · ${a.wardrobeScore}分`}
+                              </option>
+                            ))}
+                          </select>
+                        ) : null}
                         <div className="flex flex-wrap items-center gap-1.5">
                           <label className="inline-block cursor-pointer rounded-md border border-zinc-300 bg-white px-2 py-0.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50">
                             上传单品图
@@ -1052,13 +1264,22 @@ export function TryOnWorkbench({
                       </div>
                     ) : null}
                   </div>
-                  <button
-                    type="button"
-                    onClick={openLightbox}
-                    className="rounded-lg border border-zinc-300 bg-white px-2.5 py-1 font-medium text-zinc-700 hover:bg-zinc-50"
-                  >
-                    一键放大查看
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={openLightbox}
+                      className="rounded-lg border border-zinc-300 bg-white px-2.5 py-1 font-medium text-zinc-700 hover:bg-zinc-50"
+                    >
+                      一键放大查看
+                    </button>
+                    <button
+                      type="button"
+                      onClick={openSaveModal}
+                      className="rounded-lg bg-orange-600 px-2.5 py-1 font-semibold text-white hover:bg-orange-700"
+                    >
+                      保存到 PK 对比
+                    </button>
+                  </div>
                 </div>
 
                 <div className="flex justify-center overflow-visible rounded-xl border border-zinc-200 bg-white p-1">
@@ -1136,6 +1357,15 @@ export function TryOnWorkbench({
             {resultMeta?.accessoryTip ? (
               <div className="rounded-lg border border-purple-200 bg-purple-50 px-3 py-2 text-[11px] text-purple-900">
                 配饰提示：{resultMeta.accessoryTip}
+              </div>
+            ) : null}
+
+            {saveSuccessNotice ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] text-emerald-900">
+                <span>{saveSuccessNotice}</span>
+                <Link href="/compare" className="font-semibold text-emerald-800 underline">
+                  去跨平台 PK 对比板 →
+                </Link>
               </div>
             ) : null}
           </div>
@@ -1382,6 +1612,109 @@ export function TryOnWorkbench({
                 className="rounded-lg px-3 py-1.5 text-xs text-zinc-500 hover:bg-zinc-100"
               >
                 取消
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Save to PK Compare Board Modal */}
+      {showSaveModal && resultImageUrl ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-label="保存到跨平台 PK 对比板"
+          onClick={() => setShowSaveModal(false)}
+        >
+          <div
+            className="w-full max-w-md space-y-4 rounded-2xl border border-zinc-200 bg-white p-6 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div>
+              <h3 className="text-base font-bold text-zinc-900">保存到 PK / 试衣库</h3>
+              <p className="mt-1 text-xs text-zinc-500">
+                试穿成片仅保存在你当前浏览器本机 IndexedDB，服务端只记录平台、价格、分组与尺码摘要。
+              </p>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <label className="block space-y-1">
+                <span className="font-semibold text-zinc-700">搭配标题 *</span>
+                <input
+                  type="text"
+                  value={saveTitle}
+                  onChange={(e) => setSaveTitle(e.target.value)}
+                  maxLength={60}
+                  placeholder="例如：淘宝复古直筒牛仔裤通勤套装"
+                  className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-xs text-zinc-900"
+                />
+              </label>
+
+              <div className="grid grid-cols-2 gap-3">
+                <label className="block space-y-1">
+                  <span className="font-semibold text-zinc-700">购物平台</span>
+                  <select
+                    value={savePlatformTag}
+                    onChange={(e) => setSavePlatformTag(e.target.value)}
+                    className="w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-2 text-xs text-zinc-900"
+                  >
+                    {PLATFORM_TAG_OPTIONS.map((tag) => (
+                      <option key={tag} value={tag}>
+                        {tag}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="font-semibold text-zinc-700">价格（元，选填）</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={savePriceCny}
+                    onChange={(e) => setSavePriceCny(e.target.value)}
+                    placeholder="例如：159"
+                    className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-xs text-zinc-900"
+                  />
+                </label>
+              </div>
+
+              <label className="block space-y-1">
+                <span className="font-semibold text-zinc-700">PK 分组名（选填）</span>
+                <input
+                  type="text"
+                  value={savePkGroupName}
+                  onChange={(e) => setSavePkGroupName(e.target.value)}
+                  maxLength={40}
+                  placeholder="例如：春装通勤裤对比"
+                  className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-xs text-zinc-900"
+                />
+              </label>
+            </div>
+
+            {saveError ? (
+              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                {saveError}
+              </div>
+            ) : null}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowSaveModal(false)}
+                className="rounded-lg border border-zinc-300 px-3.5 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={isSavingLook}
+                onClick={() => void handleConfirmSaveLook()}
+                className="rounded-lg bg-zinc-900 px-4 py-2 text-xs font-semibold text-white hover:bg-zinc-800 disabled:opacity-50"
+              >
+                {isSavingLook ? '保存中...' : '确认保存到试衣库'}
               </button>
             </div>
           </div>

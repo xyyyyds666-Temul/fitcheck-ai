@@ -277,7 +277,7 @@
   ```json
   {
     "title": "淘宝复古直筒裤套装",
-    "localImageKey": "tryon:cuid-or-uuid",
+    "localImageKey": "tryon:<userId>:<signature>",
     "slots": { "...槽位摘要与关联 analysisId（不含图片 Base64）..." },
     "platformTag": "淘宝",
     "priceCny": 159,
@@ -287,8 +287,8 @@
 - **成功 `201`**：`{ "ok": true, "look": SerializedTryOnLook }`。
 
 ### `PATCH /api/looks/[id]`（需登录，同源 JSON ≤ 32KB）
-- **用途**：切换「❤️ 收藏（`isFavorite`）」、标记「淘汰避雷（`verdict: "favorite" | "eliminate"`）」或更新 `pkGroupName`；当触发收藏/淘汰时，自动提炼关联单品的版型/材质标签写回当前用户 `BodyProfile.styleMemoryJson`。
-- **成功 `200`**：`{ "ok": true, "look": SerializedTryOnLook, "updatedStyleMemory": { "liked": [...], "avoid": [...] } }`。
+- **用途**：切换「❤️ 收藏（`isFavorite`）」、标记「淘汰避雷（`verdict: "favorite" | "eliminate"`）」或更新 `pkGroupName`；当触发收藏/淘汰时，自动提炼关联单品的版型/材质标签写回当前用户 `BodyProfile.styleMemoryJson`（保留 `presetLocked`）。
+- **成功 `200`**：`{ "ok": true, "look": SerializedTryOnLook, "updatedStyleMemory": { "liked": [...], "avoid": [...] }, "addedTags": [...], "hasBodyProfile": true }`。
 
 ### `DELETE /api/looks/[id]`（需登录，同源请求，无 JSON 请求体）
-- **成功 `200`**：`{ "ok": true, "deletedId": string, "localImageKey": string }`（前端同步删除本机 `IndexedDB` 对应 `localImageKey` 成片）。
+- **成功 `200`**：`{ "ok": true, "deletedId": string, "localImageKey": string, "canDeleteLocalImage": true }`（仅当 `canDeleteLocalImage === true` 时前端同步删除本机 `IndexedDB` 对应 `localImageKey` 成片）。
