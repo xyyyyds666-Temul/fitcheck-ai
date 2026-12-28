@@ -23,7 +23,7 @@ import {
   processLocalAvatarImage,
   processLocalGarmentScreenshot,
 } from '@/lib/image-privacy';
-import { PRESET_AVATARS, getPresetAvatarById } from '@/lib/preset-avatars';
+import { getPresetAvatarById } from '@/lib/preset-avatars';
 import type { TryOnProviderKind } from '@/lib/quota';
 import {
   type LiveTryOnProviderKind,
@@ -33,7 +33,6 @@ import {
   type TryOnAvatarSource,
   type TryOnSlotKey,
   computeTryOnSignature,
-  formatAccessoryTipIfNeeded,
 } from '@/lib/tryon-shared';
 
 interface SlotStateItem {
@@ -163,7 +162,7 @@ export function TryOnWorkbench({
   avatarSourceRef.current = avatarSource;
   const [effectivePrivacyTier, setEffectivePrivacyTier] =
     useState<TryOnAvatarSource>('L3_FULL_LOCAL');
-  const [presetAvatarId, setPresetAvatarId] = useState<string>(defaultPresetAvatarId);
+  const [presetAvatarId] = useState<string>(defaultPresetAvatarId);
   const [customAvatarDataUrl, setCustomAvatarDataUrl] = useState<string | null>(null);
   const [customAvatarMode, setCustomAvatarMode] = useState<'L2_BLUR_FACE' | 'L3_FULL_LOCAL' | null>(null);
   const [savedDefaultAvatar, setSavedDefaultAvatar] = useState<{
@@ -1026,7 +1025,6 @@ export function TryOnWorkbench({
   }
 
   const currentGuide = TRYON_PROVIDER_KEY_GUIDES[byokProvider];
-  const currentPreset = getPresetAvatarById(presetAvatarId);
 
   return (
     <section

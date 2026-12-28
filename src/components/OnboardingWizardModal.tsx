@@ -69,7 +69,9 @@ export function OnboardingWizardModal({
 
   // Step 2: Body measurements (persisted to server BodyProfile)
   const [heightCm, setHeightCm] = useState<number>(163);
+  const [heightInput, setHeightInput] = useState<string>('163');
   const [weightKg, setWeightKg] = useState<number>(50);
+  const [weightInput, setWeightInput] = useState<string>('50');
   const [chestCm, setChestCm] = useState('');
   const [waistCm, setWaistCm] = useState('');
   const [hipCm, setHipCm] = useState('');
@@ -165,6 +167,19 @@ export function OnboardingWizardModal({
       setStep(1);
       return;
     }
+
+    const parsedHeight = Number(heightInput.trim());
+    const parsedWeight = Number(weightInput.trim());
+    if (!Number.isFinite(parsedHeight) || parsedHeight < 120 || parsedHeight > 230) {
+      setStepError('请输入有效的身高（120 ~ 230 cm）。');
+      return;
+    }
+    if (!Number.isFinite(parsedWeight) || parsedWeight < 25 || parsedWeight > 250) {
+      setStepError('请输入有效的体重（25 ~ 250 kg）。');
+      return;
+    }
+    setHeightCm(parsedHeight);
+    setWeightKg(parsedWeight);
 
     setStepError(null);
     setErrorDiagnosis(null);
@@ -422,22 +437,36 @@ export function OnboardingWizardModal({
                 <div className="space-y-2">
                   <div className="flex items-center justify-between text-xs">
                     <span className="font-bold text-zinc-800">身高 *（必填）</span>
-                    <span className="font-mono text-sm font-bold text-orange-700">{heightCm} cm</span>
+                    <span className="font-mono text-sm font-bold text-orange-700">
+                      {heightInput.trim() ? `${heightInput} cm` : '-- cm'}
+                    </span>
                   </div>
                   <input
                     type="range"
                     min={140}
                     max={200}
-                    value={heightCm}
-                    onChange={(e) => setHeightCm(Number(e.target.value))}
+                    value={Math.min(200, Math.max(140, heightCm))}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      setHeightCm(val);
+                      setHeightInput(String(val));
+                    }}
                     className="w-full accent-zinc-900"
                   />
                   <input
                     type="number"
                     min={120}
                     max={230}
-                    value={heightCm}
-                    onChange={(e) => setHeightCm(Number(e.target.value) || 163)}
+                    placeholder="120 ~ 230"
+                    value={heightInput}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      setHeightInput(raw);
+                      const num = Number(raw);
+                      if (raw.trim() && Number.isFinite(num)) {
+                        setHeightCm(num);
+                      }
+                    }}
                     className="w-full rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs text-zinc-900"
                   />
                 </div>
@@ -445,22 +474,36 @@ export function OnboardingWizardModal({
                 <div className="space-y-2">
                   <div className="flex items-center justify-between text-xs">
                     <span className="font-bold text-zinc-800">体重 *（必填）</span>
-                    <span className="font-mono text-sm font-bold text-orange-700">{weightKg} kg</span>
+                    <span className="font-mono text-sm font-bold text-orange-700">
+                      {weightInput.trim() ? `${weightInput} kg` : '-- kg'}
+                    </span>
                   </div>
                   <input
                     type="range"
                     min={35}
                     max={120}
-                    value={weightKg}
-                    onChange={(e) => setWeightKg(Number(e.target.value))}
+                    value={Math.min(120, Math.max(35, weightKg))}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      setWeightKg(val);
+                      setWeightInput(String(val));
+                    }}
                     className="w-full accent-zinc-900"
                   />
                   <input
                     type="number"
                     min={25}
                     max={250}
-                    value={weightKg}
-                    onChange={(e) => setWeightKg(Number(e.target.value) || 50)}
+                    placeholder="25 ~ 250"
+                    value={weightInput}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      setWeightInput(raw);
+                      const num = Number(raw);
+                      if (raw.trim() && Number.isFinite(num)) {
+                        setWeightKg(num);
+                      }
+                    }}
                     className="w-full rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs text-zinc-900"
                   />
                 </div>
