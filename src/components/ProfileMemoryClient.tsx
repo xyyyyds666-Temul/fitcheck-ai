@@ -737,16 +737,6 @@ export function ProfileMemoryClient({
     event.target.value = '';
     if (!file || destroyingRef.current || privacySyncingRef.current || avatarProcessing) return;
 
-    const lockedMode: 'L2_BLUR_FACE' | 'L3_FULL_LOCAL' =
-      currentPrivacyModeRef.current === 'L3_FULL_LOCAL' ? 'L3_FULL_LOCAL' : 'L2_BLUR_FACE';
-
-    if (lockedMode === 'L2_BLUR_FACE') {
-      // Stage in memory first so the user can inspect the masked preview and adjust headMaskRatio / overlayTopBand BEFORE persisting!
-      stagedL2RawFileRef.current = file;
-      await buildStagedL2Preview(file, headMaskRatio, overlayTopBand);
-      return;
-    }
-
     const opSeq = ++mediaOpSeqRef.current;
     setAvatarProcessing(true);
     setPrivacyErrorMsg(null);
@@ -770,6 +760,20 @@ export function ProfileMemoryClient({
         maskStrategy: processed.maskStrategy,
         detectedFaceCount: processed.detectedFaceCount,
       });
+
+      // Ensure server privacyMode is L3_FULL_LOCAL so reconcileLocalAvatarWithPrivacyMode
+      // never wipes the uploaded exclusive model/photo on next reload.
+      if (currentPrivacyModeRef.current !== 'L3_FULL_LOCAL') {
+        const patchRes = await fetch('/api/profile', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ privacyMode: 'L3_FULL_LOCAL' }),
+        });
+        if (patchRes.ok) {
+          currentPrivacyModeRef.current = 'L3_FULL_LOCAL';
+          setPrivacyMode('L3_FULL_LOCAL');
+        }
+      }
 
       if (unmountedRef.current || destroyingRef.current || opSeq !== mediaOpSeqRef.current) {
         return;
@@ -1257,7 +1261,7 @@ export function ProfileMemoryClient({
               个人长期穿搭记忆库 · 零云端原图留存
             </span>
             <h1 className="text-2xl font-bold tracking-tight text-zinc-900">
-              {initialSnapshot.username} 的身材、衣橱与三档隐私底座
+              {initialSnapshot.username} 的身材、衣橱与专属试衣形象
             </h1>
             <p className="max-w-2xl text-xs leading-relaxed text-zinc-600">
               这里填写的净身材参数与常穿主力单品，将在每次粘贴网购截图时自动计算精确尺码余量、毒舌劝退雷点与「一衣多搭」百搭分。你的任何真人照片仅保存在当前浏览器本地 IndexedDB。
@@ -1274,338 +1278,86 @@ export function ProfileMemoryClient({
         </div>
       </section>
 
-      {/* Section 1: 3-Tier Privacy Foundation */}
+      {/* Section 1: Exclusive Try-On Avatar (Local IndexedDB Only) */}
       <section className="rounded-3xl border border-zinc-200 bg-white p-6 shadow-xs sm:p-8">
         <div className="space-y-1">
-          <h2 className="text-lg font-bold text-zinc-900">一、三档隐私试穿底座（自由切换）</h2>
+          <h2 className="text-lg font-bold text-zinc-900">一、我的专属试衣形象（仅存本机浏览器）</h2>
           <p className="text-xs text-zinc-600">
-            无论选哪一档，服务端数据库永远只存你的文字标签与结构化尺码，绝不落盘保存任何个人照片。
+            你的个人参考照或生成的专属试衣模特仅保存在当前浏览器 IndexedDB 中，服务端数据库零落盘。随时可在这里更换或清除。
           </p>
         </div>
 
-        <fieldset disabled={isProfileOrPrivacyBusy} className="mt-5 space-y-3 disabled:opacity-60">
-          <legend className="text-xs font-semibold text-zinc-700">
-            选择你偏好的试穿人物底座模式：
-          </legend>
-
-          <div className="grid gap-3 md:grid-cols-3">
-            {/* L1 Radio */}
-            <div
-              className={`rounded-2xl border p-4 transition ${
-                privacyMode === 'L1_PRESET'
-                  ? 'border-zinc-900 bg-amber-50/50'
-                  : 'border-zinc-200 bg-zinc-50/40'
-              }`}
-            >
-              <div className="flex items-center gap-2.5">
-                <input
-                  id={`${uid}-mode-l1`}
-                  type="radio"
-                  name="privacyMode"
-                  value="L1_PRESET"
-                  checked={privacyMode === 'L1_PRESET'}
-                  onChange={() => void handleSelectPrivacyTier('L1_PRESET')}
-                  className="h-4 w-4 accent-zinc-900"
-                />
-                <label htmlFor={`${uid}-mode-l1`} className="text-sm font-bold text-zinc-900">
-                  L1 · 零照片数字素体
-                </label>
-              </div>
-              <p className="mt-2 text-xs leading-relaxed text-zinc-600">
-                完全不传照片（核验清空本机旧照片）。按身高体重自动匹配预置标准比例素体。
-              </p>
+        <div className="mt-5 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-5">
+          <div className="grid gap-6 lg:grid-cols-12 lg:items-center">
+            <div className="flex flex-col items-center justify-center rounded-2xl border border-zinc-200 bg-white p-4 lg:col-span-4">
+              {displayedPreviewUrl ? (
+                <>
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={displayedPreviewUrl}
+                    alt="仅存本机浏览器的专属试衣形象预览"
+                    className="max-h-72 w-auto rounded-xl border border-zinc-200 object-contain"
+                  />
+                  {displayedAvatarMeta ? (
+                    <div className="mt-2 text-center text-[11px] text-zinc-600">
+                      <span className="font-semibold text-emerald-800">本机隔离形象</span> ·{' '}
+                      {displayedAvatarMeta.width}×{displayedAvatarMeta.height} ·{' '}
+                      {displayedAvatarMeta.sizeKb} KB
+                    </div>
+                  ) : null}
+                </>
+              ) : (
+                <div className="py-14 text-center text-xs text-zinc-500">
+                  尚未在本机浏览器存入专属试衣形象
+                  <div className="mt-1 text-[11px] text-zinc-400">
+                    支持正面自然站立全身照（JPG / PNG / WebP）
+                  </div>
+                </div>
+              )}
             </div>
 
-            {/* L2 Radio */}
-            <div
-              className={`rounded-2xl border p-4 transition ${
-                privacyMode === 'L2_BLUR_FACE'
-                  ? 'border-zinc-900 bg-amber-50/50'
-                  : 'border-zinc-200 bg-zinc-50/40'
-              }`}
-            >
-              <div className="flex items-center gap-2.5">
-                <input
-                  id={`${uid}-mode-l2`}
-                  type="radio"
-                  name="privacyMode"
-                  value="L2_BLUR_FACE"
-                  checked={privacyMode === 'L2_BLUR_FACE'}
-                  onChange={() => void handleSelectPrivacyTier('L2_BLUR_FACE')}
-                  className="h-4 w-4 accent-zinc-900"
-                />
-                <label htmlFor={`${uid}-mode-l2`} className="text-sm font-bold text-zinc-900">
-                  L2 · 浏览器本地自动遮脸
-                </label>
+            <div className="space-y-4 lg:col-span-8">
+              <div className="space-y-1">
+                <h3 className="text-sm font-bold text-zinc-900">
+                  本机 IndexedDB 原图隔离保险箱
+                </h3>
+                <p className="text-xs leading-relaxed text-zinc-600">
+                  照片选入后在本地自动等比压缩并写入当前账号隔离的 fitcheck-local-media 存储区，试穿时仅在内存秒级转发即焚，绝不上传云端存储。
+                </p>
               </div>
-              <p className="mt-2 text-xs leading-relaxed text-zinc-600">
-                选全身照后立即在本地 Canvas 物理擦除面部或顶部全宽带像素，不留未遮脸原图。
-              </p>
-            </div>
 
-            {/* L3 Radio */}
-            <div
-              className={`rounded-2xl border p-4 transition ${
-                privacyMode === 'L3_FULL_LOCAL'
-                  ? 'border-zinc-900 bg-amber-50/50'
-                  : 'border-zinc-200 bg-zinc-50/40'
-              }`}
-            >
-              <div className="flex items-center gap-2.5">
-                <input
-                  id={`${uid}-mode-l3`}
-                  type="radio"
-                  name="privacyMode"
-                  value="L3_FULL_LOCAL"
-                  checked={privacyMode === 'L3_FULL_LOCAL'}
-                  onChange={() => void handleSelectPrivacyTier('L3_FULL_LOCAL')}
-                  className="h-4 w-4 accent-zinc-900"
-                />
-                <label htmlFor={`${uid}-mode-l3`} className="text-sm font-bold text-zinc-900">
-                  L3 · 真人全貌（仅存本机）
+              <div className="flex flex-wrap items-center gap-3">
+                <label
+                  htmlFor={`${uid}-avatar-upload`}
+                  className={`rounded-xl bg-zinc-900 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-zinc-800 ${
+                    isProfileOrPrivacyBusy ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'
+                  }`}
+                >
+                  {avatarProcessing ? '本地压缩保存中...' : '上传 / 更换专属试衣形象'}
                 </label>
+                <input
+                  id={`${uid}-avatar-upload`}
+                  name="localAvatarFile"
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  disabled={isProfileOrPrivacyBusy}
+                  onChange={handleAvatarFileChange}
+                  className="sr-only"
+                />
+
+                {localAvatarPreviewUrl ? (
+                  <button
+                    type="button"
+                    disabled={isProfileOrPrivacyBusy}
+                    onClick={handleClearLocalAvatar}
+                    className="rounded-xl border border-zinc-300 bg-white px-3.5 py-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-50"
+                  >
+                    清除本机缓存形象
+                  </button>
+                ) : null}
               </div>
-              <p className="mt-2 text-xs leading-relaxed text-zinc-600">
-                全身照仅保存在你的浏览器 IndexedDB，试穿时内存秒级转发即焚，绝不进云端存储。
-              </p>
             </div>
           </div>
-        </fieldset>
-
-        {/* Dynamic Workspace for Selected Privacy Tier */}
-        <div className="mt-6 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-5">
-          {privacyMode === 'L1_PRESET' ? (
-            <div className="grid gap-6 lg:grid-cols-12 lg:items-center">
-              <div className="flex flex-col items-center rounded-2xl border border-zinc-200 bg-white p-4 lg:col-span-4">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={activePresetAvatar.svgUrl}
-                  alt={activePresetAvatar.label}
-                  width={180}
-                  height={330}
-                  className="h-64 w-auto object-contain"
-                />
-                <div className="mt-2 text-center">
-                  <div className="text-xs font-bold text-zinc-900">
-                    {activePresetAvatar.label}{' '}
-                    {!manualPresetAvatarId ? (
-                      <span className="text-emerald-800">（随身高体重自动匹配）</span>
-                    ) : (
-                      <span className="text-zinc-500">（手动固定）</span>
-                    )}
-                  </div>
-                  <div className="text-[11px] text-zinc-500">{activePresetAvatar.silhouetteDesc}</div>
-                </div>
-              </div>
-
-              <div className="space-y-3 lg:col-span-8">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-zinc-800">
-                    预置 8 款标准比例素体（按当前身材智能推荐：{getPresetAvatarById(recommendedAvatarId).label}）
-                  </span>
-                  {manualPresetAvatarId ? (
-                    <button
-                      type="button"
-                      disabled={isProfileOrPrivacyBusy}
-                      onClick={() => void handleSelectPrivacyTier('L1_PRESET', null)}
-                      className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
-                    >
-                      恢复跟随身材智能推荐
-                    </button>
-                  ) : null}
-                </div>
-
-                <div className="grid gap-2.5 sm:grid-cols-2">
-                  {PRESET_AVATARS.map(avatar => {
-                    const selected = avatar.id === effectivePresetAvatarId;
-                    const isRecommended = avatar.id === recommendedAvatarId;
-                    return (
-                      <button
-                        key={avatar.id}
-                        type="button"
-                        disabled={isProfileOrPrivacyBusy}
-                        onClick={() => void handleSelectPrivacyTier('L1_PRESET', avatar.id)}
-                        className={`rounded-xl border p-3 text-left transition disabled:opacity-50 ${
-                          selected
-                            ? 'border-zinc-900 bg-white shadow-xs'
-                            : 'border-zinc-200 bg-white/70 hover:border-zinc-400'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-bold text-zinc-900">{avatar.label}</span>
-                          {isRecommended ? (
-                            <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-900">
-                              身材匹配推荐
-                            </span>
-                          ) : null}
-                        </div>
-                        <div className="mt-1 text-[11px] text-zinc-600">
-                          {avatar.badge} · {avatar.heightRangeLabel}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-          ) : (
-            <div className="grid gap-6 lg:grid-cols-12 lg:items-center">
-              <div className="flex flex-col items-center justify-center rounded-2xl border border-zinc-200 bg-white p-4 lg:col-span-4">
-                {displayedPreviewUrl ? (
-                  <>
-                    {stagedL2Draft ? (
-                      <span className="mb-2 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-950">
-                        保存前最终效果预览（待确认）
-                      </span>
-                    ) : null}
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={displayedPreviewUrl}
-                      alt="仅存本机浏览器的全身基准照预览"
-                      className="max-h-72 w-auto rounded-xl border border-zinc-200 object-contain"
-                    />
-                    {displayedAvatarMeta ? (
-                      <div className="mt-2 text-center text-[11px] text-zinc-600">
-                        <span className="font-semibold text-emerald-800">
-                          {formatAvatarPrivacyBadge(displayedAvatarMeta)}
-                        </span>{' '}
-                        · {displayedAvatarMeta.width}×{displayedAvatarMeta.height} ·{' '}
-                        {displayedAvatarMeta.sizeKb} KB
-                      </div>
-                    ) : null}
-                  </>
-                ) : (
-                  <div className="py-14 text-center text-xs text-zinc-500">
-                    尚未在本机浏览器存入全身照
-                    <div className="mt-1 text-[11px] text-zinc-400">
-                      支持正面自然站立全身照（JPG / PNG / WebP）
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              <div className="space-y-4 lg:col-span-8">
-                <div className="space-y-1">
-                  <h3 className="text-sm font-bold text-zinc-900">
-                    {privacyMode === 'L2_BLUR_FACE'
-                      ? 'L2 本地自动遮脸处理台（人脸检测 + 可叠加顶部 100% 全宽物理遮罩）'
-                      : 'L3 本机 IndexedDB 原图隔离保险箱'}
-                  </h3>
-                  <p className="text-xs leading-relaxed text-zinc-600">
-                    {privacyMode === 'L2_BLUR_FACE'
-                      ? '选入照片后先在内存显示不可逆遮脸的最终效果预览：即使检测出人脸，默认也会叠加顶部全宽手动遮罩以防漏检；拖动滑块即可实时扩大覆盖范围，核对无误后再确认写入本机 IndexedDB。'
-                      : '照片选入后在本地自动等比压缩并写入当前账号隔离的 fitcheck-local-media 存储区，绝不上传服务端数据库。'}
-                  </p>
-                </div>
-
-                {privacyMode === 'L2_BLUR_FACE' ? (
-                  <div className="space-y-2.5 rounded-xl border border-zinc-200 bg-white p-3.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <label
-                        htmlFor={`${uid}-mask-ratio`}
-                        className="block text-xs font-semibold text-zinc-800"
-                      >
-                        顶部全宽遮挡高度比例：{Math.round(headMaskRatio * 100)}%（全身照推荐 22%~28%，半身/偏下可调至 35%~52%）
-                      </label>
-                      <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-zinc-700">
-                        <input
-                          type="checkbox"
-                          checked={overlayTopBand}
-                          disabled={isSliderDisabled}
-                          onChange={e => {
-                            const nextChecked = e.target.checked;
-                            setOverlayTopBand(nextChecked);
-                            scheduleStagedL2PreviewRecompute(headMaskRatio, nextChecked);
-                          }}
-                          className="h-3.5 w-3.5 accent-zinc-900"
-                        />
-                        <span>检出人脸时仍叠加顶部全宽遮罩（防漏检）</span>
-                      </label>
-                    </div>
-                    <input
-                      id={`${uid}-mask-ratio`}
-                      name="headMaskRatio"
-                      type="range"
-                      min={0.16}
-                      max={0.52}
-                      step={0.02}
-                      disabled={isSliderDisabled}
-                      value={headMaskRatio}
-                      onChange={e => {
-                        const nextRatio = Number(e.target.value);
-                        setHeadMaskRatio(nextRatio);
-                        if (!overlayTopBand) {
-                          setOverlayTopBand(true);
-                        }
-                        scheduleStagedL2PreviewRecompute(nextRatio, true);
-                      }}
-                      className="w-full accent-zinc-900"
-                    />
-                    {renderL2MaskGuidanceText()}
-                  </div>
-                ) : null}
-
-                <div className="flex flex-wrap items-center gap-3">
-                  {stagedL2Draft ? (
-                    <>
-                      <button
-                        type="button"
-                        disabled={isProfileOrPrivacyBusy}
-                        onClick={() => void handleConfirmSaveStagedL2Avatar()}
-                        className="rounded-xl bg-emerald-700 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-emerald-800 disabled:opacity-50"
-                      >
-                        {avatarProcessing ? '正在写入本机...' : '确认遮挡效果并存入本机'}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isProfileOrPrivacyBusy}
-                        onClick={handleDiscardStagedL2Avatar}
-                        className="rounded-xl border border-zinc-300 bg-white px-3.5 py-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-50"
-                      >
-                        放弃本次选图
-                      </button>
-                    </>
-                  ) : null}
-
-                  <label
-                    htmlFor={`${uid}-avatar-upload`}
-                    className={`rounded-xl px-4 py-2.5 text-xs font-semibold transition ${
-                      stagedL2Draft
-                        ? 'border border-zinc-300 bg-white text-zinc-800 hover:bg-zinc-50'
-                        : 'bg-zinc-900 text-white hover:bg-zinc-800'
-                    } ${isProfileOrPrivacyBusy ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'}`}
-                  >
-                    {(() => {
-                      if (avatarProcessing) return '本地隐私处理中...';
-                      if (stagedL2Draft) return '换一张全身照预览';
-                      if (privacyMode === 'L2_BLUR_FACE') return '选择全身照并在本地预览遮脸';
-                      return '选择全身照存入本机浏览器';
-                    })()}
-                  </label>
-                  <input
-                    id={`${uid}-avatar-upload`}
-                    name="localAvatarFile"
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp"
-                    disabled={isProfileOrPrivacyBusy}
-                    onChange={handleAvatarFileChange}
-                    className="sr-only"
-                  />
-
-                  {localAvatarPreviewUrl && !stagedL2Draft ? (
-                    <button
-                      type="button"
-                      disabled={isProfileOrPrivacyBusy}
-                      onClick={handleClearLocalAvatar}
-                      className="rounded-xl border border-zinc-300 bg-white px-3.5 py-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-50"
-                    >
-                      清除本机缓存照片
-                    </button>
-                  ) : null}
-                </div>
-              </div>
-            </div>
-          )}
 
           <div role="status" aria-live="polite" className="mt-3">
             {privacyStatusMsg ? (

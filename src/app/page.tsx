@@ -1,14 +1,16 @@
 import Link from 'next/link';
 import { GarmentAnalyzerWorkbench } from '@/components/GarmentAnalyzerWorkbench';
+import { OnboardingWizardModal } from '@/components/OnboardingWizardModal';
 import { TryOnWorkbench } from '@/components/TryOnWorkbench';
 import { listUserGarmentAnalyses } from '@/lib/analyze';
 import { getCurrentUser } from '@/lib/auth';
+import { getPrismaClient } from '@/lib/db';
 import { buildLiveQuotaSummary } from '@/lib/quota';
 
 const PRIVACY_LABELS: Record<string, string> = {
-  L1_PRESET: 'L1 · 零照片标准数字素体（最高隐私）',
-  L2_BLUR_FACE: 'L2 · 浏览器本地自动遮脸模式',
-  L3_FULL_LOCAL: 'L3 · 真人全貌（原图仅存本机浏览器）',
+  L1_PRESET: '专属试衣形象（原图仅存本机浏览器）',
+  L2_BLUR_FACE: '专属试衣形象（原图仅存本机浏览器）',
+  L3_FULL_LOCAL: '专属试衣形象（原图仅存本机浏览器）',
 };
 
 export default async function HomePage() {
@@ -65,6 +67,10 @@ export default async function HomePage() {
 
   const quota = await buildLiveQuotaSummary(user);
   const initialAnalyses = await listUserGarmentAnalyses(user.id, 16);
+  const bodyProfileMeta = await getPrismaClient().bodyProfile.findUnique({
+    where: { userId: user.id },
+    select: { presetAvatarId: true },
+  });
 
   return (
     <div className="space-y-6">
@@ -103,7 +109,7 @@ export default async function HomePage() {
               {user.hasBodyProfile ? '已建立身材档案' : '待建立（身高/体重必填）'}
             </div>
             <p className="mt-1 text-xs text-zinc-500">
-              支持 L1 素体 / L2 本地自动遮脸 / L3 本机原图与一键物理销毁
+              管理你的专属试衣形象、身材数据与一键物理销毁（原图仅存本机浏览器）
             </p>
           </Link>
 
@@ -125,7 +131,12 @@ export default async function HomePage() {
               视觉：{quota.vlmProvider} / 试穿：{quota.tryOnProvider}
             </div>
             <p className="mt-1 text-xs text-zinc-500">
-              全局每日实模保护上限：{quota.dailyLiveTryOnCap} 次（默认零费用 Mock）
+              全局每日实模试穿保护上限：{quota.dailyLiveTryOnCap} 次
+              {quota.vlmProvider === 'mock' && quota.tryOnProvider === 'mock'
+                ? '（当前为 Mock 演示模式）'
+                : quota.vlmProvider === 'mock' || quota.tryOnProvider === 'mock'
+                  ? '（当前为混合模式：仅实模通道计费）'
+                  : '（当前为实模运行模式）'}
             </p>
           </div>
         </div>
@@ -143,6 +154,8 @@ export default async function HomePage() {
         initialDailyRemaining={quota.dailyFreeTryOnRemaining}
         dailyFreeLimit={quota.dailyFreeTryOnLimit}
         defaultTryOnProvider={quota.tryOnProvider}
+        defaultPrivacyMode={user.privacyMode}
+        defaultPresetAvatarId={bodyProfileMeta?.presetAvatarId ?? undefined}
         recentAnalyses={initialAnalyses.map((a) => ({
           id: a.id,
           title: a.title || a.parsedSpecs?.garmentName || '未命名商品',
@@ -152,6 +165,11 @@ export default async function HomePage() {
           recommendedSize: a.fitReport?.recommendedSize ?? null,
           wardrobeScore: a.wardrobeScore,
         }))}
+      />
+      <OnboardingWizardModal
+        userId={user.id}
+        username={user.username}
+        hasBodyProfile={user.hasBodyProfile}
       />
     </div>
   );

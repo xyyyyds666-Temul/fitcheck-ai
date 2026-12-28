@@ -8,6 +8,7 @@ import {
   buildTryOnResultKey,
   deleteLocalTryOnResult,
   listLocalTryOnResults,
+  reconcileLocalAvatarWithPrivacyMode,
   saveLocalTryOnResult,
 } from '@/lib/idb-media';
 import { PLATFORM_TAG_OPTIONS } from '@/lib/looks-shared';
@@ -56,6 +57,7 @@ export interface TryOnWorkbenchProps {
   initialDailyRemaining: number;
   dailyFreeLimit: number;
   defaultTryOnProvider: TryOnProviderKind;
+  defaultPrivacyMode?: TryOnAvatarSource;
   defaultPresetAvatarId?: string;
   recentAnalyses?: RecentAnalysisOption[];
 }
@@ -100,6 +102,7 @@ export function TryOnWorkbench({
   initialDailyRemaining,
   dailyFreeLimit,
   defaultTryOnProvider,
+  defaultPrivacyMode = 'L1_PRESET',
   defaultPresetAvatarId = 'female-standard-m',
   recentAnalyses = [],
 }: TryOnWorkbenchProps) {
@@ -154,12 +157,67 @@ export function TryOnWorkbench({
     return () => window.removeEventListener('fitcheck:analyses-updated', onAnalysesUpdated);
   }, []);
 
-  const [avatarSource, setAvatarSource] = useState<TryOnAvatarSource>('L1_PRESET');
+  // Always default to L3_FULL_LOCAL exclusive try-on model stored in browser IndexedDB.
+  const [avatarSource, setAvatarSource] = useState<TryOnAvatarSource>('L3_FULL_LOCAL');
+  const avatarSourceRef = useRef<TryOnAvatarSource>(avatarSource);
+  avatarSourceRef.current = avatarSource;
+  const [effectivePrivacyTier, setEffectivePrivacyTier] =
+    useState<TryOnAvatarSource>('L3_FULL_LOCAL');
   const [presetAvatarId, setPresetAvatarId] = useState<string>(defaultPresetAvatarId);
   const [customAvatarDataUrl, setCustomAvatarDataUrl] = useState<string | null>(null);
   const [customAvatarMode, setCustomAvatarMode] = useState<'L2_BLUR_FACE' | 'L3_FULL_LOCAL' | null>(null);
+  const [savedDefaultAvatar, setSavedDefaultAvatar] = useState<{
+    mode: 'L2_BLUR_FACE' | 'L3_FULL_LOCAL';
+    dataUrl: string;
+  } | null>(null);
+  const [usingDefaultAvatar, setUsingDefaultAvatar] = useState(false);
   const customAvatarModeRef = useRef<'L2_BLUR_FACE' | 'L3_FULL_LOCAL' | null>(null);
   customAvatarModeRef.current = customAvatarMode;
+  const userOverrodeAvatarRef = useRef(false);
+  const avatarLoadGenerationRef = useRef(0);
+
+  useEffect(() => {
+    setEffectivePrivacyTier('L3_FULL_LOCAL');
+  }, [defaultPrivacyMode]);
+
+  // Automatically load the saved exclusive try-on model / photo from IndexedDB,
+  // and re-load immediately when OnboardingWizardModal emits `fitcheck:avatar-updated`.
+  useEffect(() => {
+    let cancelled = false;
+
+    const loadSavedAvatar = () => {
+      const gen = ++avatarLoadGenerationRef.current;
+      void reconcileLocalAvatarWithPrivacyMode(userId, 'L3_FULL_LOCAL')
+        .then(async ({ storedAvatar }) => {
+          if (cancelled || gen !== avatarLoadGenerationRef.current || !storedAvatar) return;
+          const dataUrl = await blobToDataUrl(storedAvatar.blob);
+          if (cancelled || gen !== avatarLoadGenerationRef.current) return;
+          setSavedDefaultAvatar({ mode: storedAvatar.mode, dataUrl });
+          if (!userOverrodeAvatarRef.current) {
+            setAvatarSource('L3_FULL_LOCAL');
+            setCustomAvatarDataUrl(dataUrl);
+            setCustomAvatarMode('L3_FULL_LOCAL');
+            setUsingDefaultAvatar(true);
+          }
+        })
+        .catch(() => {
+          // Non-fatal: user can still manually upload or paste a temporary avatar.
+        });
+    };
+
+    userOverrodeAvatarRef.current = false;
+    loadSavedAvatar();
+
+    const onAvatarUpdated = () => {
+      userOverrodeAvatarRef.current = false;
+      loadSavedAvatar();
+    };
+    window.addEventListener('fitcheck:avatar-updated', onAvatarUpdated);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('fitcheck:avatar-updated', onAvatarUpdated);
+    };
+  }, [userId]);
   const [slots, setSlots] = useState<Record<TryOnSlotKey, SlotStateItem | null>>(EMPTY_SLOTS);
   const [dailyRemaining, setDailyRemaining] = useState<number>(initialDailyRemaining);
   const [activePasteTarget, setActivePasteTarget] = useState<'avatar' | TryOnSlotKey>('top');
@@ -260,9 +318,13 @@ export function TryOnWorkbench({
   useEffect(() => {
     let cancelled = false;
     localResultCacheRef.current.clear();
+    userOverrodeAvatarRef.current = false;
     setHistoryItems([]);
     setCustomAvatarDataUrl(null);
     setCustomAvatarMode(null);
+    setSavedDefaultAvatar(null);
+    setUsingDefaultAvatar(false);
+    setAvatarSource(defaultPrivacyMode);
     setSlots(EMPTY_SLOTS);
     setResultImageUrl(null);
     setResultMeta(null);
@@ -312,11 +374,15 @@ export function TryOnWorkbench({
           const msg = event.data;
           if (!msg || msg.userId !== userId) return;
           if (msg.type === 'ACCOUNT_DESTROYING' || msg.type === 'ACCOUNT_DESTROYED') {
+            avatarLoadGenerationRef.current += 1;
             abortControllerRef.current?.abort();
             localResultCacheRef.current.clear();
             setHistoryItems([]);
             setCustomAvatarDataUrl(null);
             setCustomAvatarMode(null);
+            setSavedDefaultAvatar(null);
+            setUsingDefaultAvatar(false);
+            setAvatarSource('L1_PRESET');
             setSlots(EMPTY_SLOTS);
             setResultImageUrl(null);
             setResultMeta(null);
@@ -324,13 +390,32 @@ export function TryOnWorkbench({
             msg.type === 'PRIVACY_TIER_CHANGED' &&
             (msg.privacyMode === 'L1_PRESET' || msg.privacyMode === 'L2_BLUR_FACE')
           ) {
+            avatarLoadGenerationRef.current += 1;
             abortControllerRef.current?.abort();
-            setCustomAvatarDataUrl((prev) =>
-              customAvatarModeRef.current === 'L3_FULL_LOCAL' ? null : prev,
-            );
-            setCustomAvatarMode((prev) => (prev === 'L3_FULL_LOCAL' ? null : prev));
+            setEffectivePrivacyTier(msg.privacyMode);
             if (msg.privacyMode === 'L1_PRESET') {
               setAvatarSource('L1_PRESET');
+              setCustomAvatarDataUrl(null);
+              setCustomAvatarMode(null);
+              setSavedDefaultAvatar(null);
+              setUsingDefaultAvatar(false);
+            } else {
+              // L2_BLUR_FACE: clamp mode away from L3 and wipe any unmasked L3 photo from memory.
+              if (avatarSourceRef.current === 'L3_FULL_LOCAL') {
+                setAvatarSource('L2_BLUR_FACE');
+              }
+              if (customAvatarModeRef.current === 'L3_FULL_LOCAL') {
+                setCustomAvatarDataUrl(null);
+                setCustomAvatarMode(null);
+                setUsingDefaultAvatar(false);
+              }
+              setSavedDefaultAvatar((prev) => {
+                if (prev?.mode === 'L3_FULL_LOCAL') {
+                  setUsingDefaultAvatar(false);
+                  return null;
+                }
+                return prev;
+              });
             }
           }
         };
@@ -536,23 +621,16 @@ export function TryOnWorkbench({
   async function handleAvatarUpload(file: File | undefined) {
     if (!file) return;
     setErrorMessage(null);
-    const targetMode: 'L2_BLUR_FACE' | 'L3_FULL_LOCAL' =
-      avatarSource === 'L3_FULL_LOCAL' ? 'L3_FULL_LOCAL' : 'L2_BLUR_FACE';
     try {
-      // Strictly run irreversible local face masking for L2 mode before any image enters state/request.
-      const processed = await processLocalAvatarImage(file, { mode: targetMode });
+      const processed = await processLocalAvatarImage(file, { mode: 'L3_FULL_LOCAL' });
       const dataUrl = await blobToDataUrl(processed.blob);
+      userOverrodeAvatarRef.current = true;
+      setAvatarSource('L3_FULL_LOCAL');
       setCustomAvatarDataUrl(dataUrl);
-      setCustomAvatarMode(targetMode);
-      if (avatarSource === 'L1_PRESET') {
-        setAvatarSource('L2_BLUR_FACE');
-      }
+      setCustomAvatarMode('L3_FULL_LOCAL');
+      setUsingDefaultAvatar(false);
     } catch {
-      setErrorMessage(
-        targetMode === 'L2_BLUR_FACE'
-          ? 'L2 本地遮脸处理失败，已阻止上传原图，请换一张 JPG/PNG/WebP 全身照重试。'
-          : '人物底座图片读取或压缩失败，请换一张 JPG/PNG/WebP 图片重试。',
-      );
+      setErrorMessage('试衣形象图片读取或压缩失败，请换一张 JPG/PNG/WebP 图片重试。');
     }
   }
 
@@ -710,12 +788,8 @@ export function TryOnWorkbench({
       return;
     }
 
-    if (avatarSource !== 'L1_PRESET' && !customAvatarDataUrl) {
-      setErrorMessage('当前为 L2 / L3 真人模式，请先上传原始人物底座全身照（仅存本机）。');
-      return;
-    }
-    if (avatarSource === 'L2_BLUR_FACE' && customAvatarMode !== 'L2_BLUR_FACE') {
-      setErrorMessage('检测到当前图片未经过 L2 本地遮脸处理，请重新上传全身照。');
+    if (!customAvatarDataUrl) {
+      setErrorMessage('请先在上方上传或生成专属试衣形象（仅存本机浏览器）。');
       return;
     }
 
@@ -999,99 +1073,80 @@ export function TryOnWorkbench({
           >
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-sm font-bold text-zinc-900">1. 原始人物底座（仅本机/内存）</span>
-                {activePasteTarget === 'avatar' && avatarSource !== 'L1_PRESET' ? (
+                <span className="text-sm font-bold text-zinc-900">1. 专属试衣形象（仅存本机浏览器）</span>
+                {activePasteTarget === 'avatar' ? (
                   <span className="rounded-full bg-orange-100 px-2 py-0.5 text-[10px] font-semibold text-orange-800">
                     Ctrl+V 粘贴目标
                   </span>
                 ) : null}
               </div>
-              <div className="flex gap-1.5 text-[11px]">
-                {(['L1_PRESET', 'L2_BLUR_FACE', 'L3_FULL_LOCAL'] as const).map((mode) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    onClick={() => {
-                      if (mode === 'L2_BLUR_FACE' && customAvatarMode === 'L3_FULL_LOCAL') {
-                        setCustomAvatarDataUrl(null);
-                        setCustomAvatarMode(null);
-                      }
-                      setAvatarSource(mode);
-                    }}
-                    className={`rounded-lg px-2.5 py-1 font-medium transition ${
-                      avatarSource === mode
-                        ? 'bg-zinc-900 text-white'
-                        : 'border border-zinc-200 bg-white text-zinc-600 hover:border-zinc-400'
-                    }`}
-                  >
-                    {mode === 'L1_PRESET' ? 'L1 素体' : mode === 'L2_BLUR_FACE' ? 'L2 遮脸照' : 'L3 真人照'}
-                  </button>
-                ))}
-              </div>
+              <a
+                href="/profile"
+                className="text-[11px] font-medium text-orange-700 hover:underline"
+              >
+                去身材与衣橱记忆更换默认形象 →
+              </a>
             </div>
 
-            {avatarSource === 'L1_PRESET' ? (
-              <div className="flex flex-wrap items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              {customAvatarDataUrl ? (
                 <img
-                  src={currentPreset.svgUrl}
-                  alt={currentPreset.label}
-                  className="h-20 w-16 rounded-lg border border-zinc-200 bg-white object-contain p-1"
+                  src={customAvatarDataUrl}
+                  alt="原始人物底座预览"
+                  className="h-20 w-16 rounded-lg border border-zinc-200 bg-white object-cover"
                 />
-                <div className="min-w-48 flex-1 space-y-1.5">
-                  <select
-                    value={presetAvatarId}
-                    onChange={(e) => setPresetAvatarId(e.target.value)}
-                    className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-xs text-zinc-900"
-                  >
-                    {PRESET_AVATARS.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.label}（{item.heightRangeLabel}）
-                      </option>
-                    ))}
-                  </select>
-                  <p className="text-[11px] text-zinc-500">{currentPreset.silhouetteDesc}</p>
+              ) : (
+                <div className="flex h-20 w-16 items-center justify-center rounded-lg border border-dashed border-zinc-300 bg-white text-[10px] text-zinc-400">
+                  待上传
                 </div>
-              </div>
-            ) : (
-              <div className="flex flex-wrap items-center gap-3">
-                {customAvatarDataUrl ? (
-                  <img
-                    src={customAvatarDataUrl}
-                    alt="原始人物底座预览"
-                    className="h-20 w-16 rounded-lg border border-zinc-200 bg-white object-cover"
-                  />
-                ) : (
-                  <div className="flex h-20 w-16 items-center justify-center rounded-lg border border-dashed border-zinc-300 bg-white text-[10px] text-zinc-400">
-                    待上传
-                  </div>
-                )}
-                <div className="space-y-1.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <label className="inline-block cursor-pointer rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-xs font-medium text-zinc-800 hover:bg-zinc-50">
-                      选择全身照（仅本机处理）
-                      <input
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp"
-                        className="hidden"
-                        onChange={(e) => void handleAvatarUpload(e.target.files?.[0])}
-                      />
-                    </label>
+              )}
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-block cursor-pointer rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-xs font-medium text-zinc-800 hover:bg-zinc-50">
+                    临时换人 / 上传全身照
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      className="hidden"
+                      onChange={(e) => {
+                        setAvatarSource('L3_FULL_LOCAL');
+                        void handleAvatarUpload(e.target.files?.[0]);
+                      }}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAvatarSource('L3_FULL_LOCAL');
+                      void handlePasteButtonClick('avatar');
+                    }}
+                    className="rounded-lg border border-orange-300 bg-orange-50 px-3 py-1.5 text-xs font-medium text-orange-800 hover:bg-orange-100"
+                  >
+                    粘贴截图
+                  </button>
+                  {savedDefaultAvatar && !usingDefaultAvatar ? (
                     <button
                       type="button"
-                      onClick={() => void handlePasteButtonClick('avatar')}
-                      className="rounded-lg border border-orange-300 bg-orange-50 px-3 py-1.5 text-xs font-medium text-orange-800 hover:bg-orange-100"
+                      onClick={() => {
+                        userOverrodeAvatarRef.current = false;
+                        setAvatarSource(savedDefaultAvatar.mode);
+                        setCustomAvatarDataUrl(savedDefaultAvatar.dataUrl);
+                        setCustomAvatarMode(savedDefaultAvatar.mode);
+                        setUsingDefaultAvatar(true);
+                      }}
+                      className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-100"
                     >
-                      粘贴截图
+                      恢复默认形象
                     </button>
-                  </div>
-                  <p className="text-[11px] text-zinc-500">
-                    {avatarSource === 'L2_BLUR_FACE'
-                      ? '支持选图、拖拽或 Ctrl+V 粘贴已完成本地遮脸的全身照。'
-                      : '支持选图、拖拽或 Ctrl+V 粘贴；真人照仅在浏览器内存与当次推理中转发，服务端零落盘。'}
-                  </p>
+                  ) : null}
                 </div>
+                <p className="text-[11px] text-zinc-500">
+                  {usingDefaultAvatar
+                    ? '已自动载入「身材与衣橱记忆」中保存的专属试衣形象；如需临时换人试穿，直接重选图片即可（不会覆盖默认形象）。'
+                    : '支持选图、拖拽或 Ctrl+V 粘贴；照片仅在浏览器本机 IndexedDB 与当次推理内存中转发，服务端零落盘。'}
+                </p>
               </div>
-            )}
+            </div>
           </div>
 
           <div className="space-y-2.5">
