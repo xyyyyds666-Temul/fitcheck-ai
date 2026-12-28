@@ -109,6 +109,9 @@ export function Navbar({ user, initialDailyCredits = null }: NavbarProps) {
             <Link href="/compare" className="transition hover:text-zinc-950">
               跨平台 PK 擂台
             </Link>
+            <Link href="/keys" className="transition hover:text-zinc-950">
+              个人 API 密钥
+            </Link>
           </nav>
         </div>
 

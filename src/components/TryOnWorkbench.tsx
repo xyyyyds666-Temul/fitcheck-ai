@@ -11,7 +11,9 @@ import {
   saveLocalTryOnResult,
 } from '@/lib/idb-media';
 import { PLATFORM_TAG_OPTIONS } from '@/lib/looks-shared';
+import { ApiErrorDiagnosisModal } from '@/components/ApiErrorDiagnosisModal';
 import {
+  type ErrorDiagnosisItem,
   diagnoseTryOnError,
   getUserByokKeys,
   saveUserByokKey,
@@ -174,12 +176,8 @@ export function TryOnWorkbench({
 
   const [isGenerating, setIsGenerating] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [errorDiagnosis, setErrorDiagnosis] = useState<{
-    code: string;
-    title: string;
-    reason: string;
-    fix: string;
-  } | null>(null);
+  const [errorDiagnosis, setErrorDiagnosis] = useState<ErrorDiagnosisItem | null>(null);
+  const [showErrorModal, setShowErrorModal] = useState(false);
   const [byokAutoNotice, setByokAutoNotice] = useState<string | null>(null);
   const [resultImageUrl, setResultImageUrl] = useState<string | null>(null);
   const [currentResultLocalKey, setCurrentResultLocalKey] = useState<string | null>(null);
@@ -704,6 +702,7 @@ export function TryOnWorkbench({
   }) {
     setErrorMessage(null);
     setErrorDiagnosis(null);
+    setShowErrorModal(false);
     setByokAutoNotice(null);
 
     if (activeSlotEntries.length === 0) {
@@ -861,8 +860,10 @@ export function TryOnWorkbench({
       }
 
       if (!res.ok || !data.ok || !data.resultImageDataUrl) {
-        setErrorMessage(data.message ?? '试穿生成失败，请稍后重试。');
+        const msg = data.message ?? '试穿生成失败，请稍后重试。';
+        setErrorMessage(msg);
         setErrorDiagnosis(diagnoseTryOnError(data.error, res.status));
+        setShowErrorModal(true);
         // Refresh live quota so conservative timeout deductions reflect immediately in UI.
         void fetch('/api/quota', { cache: 'no-store' })
           .then((qRes) => (qRes.ok ? qRes.json() : null))
@@ -1238,7 +1239,7 @@ export function TryOnWorkbench({
           {byokAutoNotice ? (
             <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
               {byokAutoNotice}
-              <Link href="/profile#byok-key-manager" className="ml-2 font-semibold underline">
+              <Link href="/keys" className="ml-2 font-semibold underline">
                 管理 / 删除个人 Key →
               </Link>
             </div>
@@ -1257,7 +1258,7 @@ export function TryOnWorkbench({
                     <strong>解决建议：</strong>
                     {errorDiagnosis.fix}{' '}
                     <Link
-                      href="/profile#byok-key-manager"
+                      href="/keys"
                       className="font-semibold text-orange-700 underline"
                     >
                       查看配置流程图与充值指引 →
@@ -1278,7 +1279,7 @@ export function TryOnWorkbench({
               {isGenerating ? '正在合成试穿图...' : '生成试穿效果'}
             </button>
             <Link
-              href="/profile#byok-key-manager"
+              href="/keys"
               className="rounded-xl border border-zinc-300 bg-white px-4 py-2.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50"
             >
               个人 API 密钥管理
@@ -1696,7 +1697,7 @@ export function TryOnWorkbench({
                 想查看开通模型流程、如何充值余额或管理/删除已存密钥？
               </span>
               <Link
-                href="/profile#byok-key-manager"
+                href="/keys"
                 onClick={() => setShowQuotaModal(false)}
                 className="font-semibold text-orange-700 underline"
               >
@@ -1819,6 +1820,12 @@ export function TryOnWorkbench({
           </div>
         </div>
       ) : null}
+      <ApiErrorDiagnosisModal
+        open={showErrorModal && Boolean(errorMessage)}
+        errorMessage={errorMessage ?? ''}
+        diagnosis={errorDiagnosis}
+        onClose={() => setShowErrorModal(false)}
+      />
     </section>
   );
 }

@@ -6,6 +6,7 @@ import {
   clearAllUserByokKeys,
   deleteUserByokKey,
   diagnoseTryOnError,
+  diagnoseVlmError,
   getUserByokKeys,
   maskApiKey,
   saveUserByokKey,
@@ -100,4 +101,16 @@ test('diagnoseTryOnError maps key failure codes and HTTP statuses distinctly', (
   assert.match(diagnoseTryOnError(402)?.title ?? '', /免费 3 次/);
   assert.match(diagnoseTryOnError('INTERNAL_ERROR', 500)?.title ?? '', /上游接口异常/);
   assert.match(diagnoseTryOnError('SOME_NEW_ERROR', 502)?.title ?? '', /上游接口异常/);
+});
+
+test('diagnoseVlmError routes VLM-specific errors to VLM key guidance', () => {
+  assert.match(diagnoseVlmError('MISSING_VLM_API_KEY', 503)?.title ?? '', /识衣 Key 未配置/);
+  assert.match(
+    diagnoseVlmError('LIVE_VLM_DAILY_CAP_REACHED', 429)?.fix ?? '',
+    /第 1 栏填入个人识衣 Key/,
+  );
+  assert.match(
+    diagnoseVlmError('LIVE_VLM_REFRESH_COOLDOWN', 429)?.title ?? '',
+    /识衣请求过于频繁/,
+  );
 });

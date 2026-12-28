@@ -245,6 +245,40 @@ export const API_ERROR_DIAGNOSIS_LIST: readonly ErrorDiagnosisItem[] = [
   },
 ] as const;
 
+export function diagnoseVlmError(
+  errorCode: string | number | null | undefined,
+  httpStatus?: number | null,
+): ErrorDiagnosisItem | null {
+  const key = String(errorCode ?? '').toUpperCase();
+  const status = typeof httpStatus === 'number' ? httpStatus : null;
+
+  if (key.includes('MISSING_VLM_API_KEY')) {
+    return {
+      code: '503 / MISSING_VLM_API_KEY',
+      title: '识衣 Key 未配置',
+      reason: '当前识衣通道缺少有效的服务端或个人识衣 API Key（仅读取第 1 栏识衣 Key，不会复用试穿 Key）。',
+      fix: '请前往「个人 API 密钥」第 1 栏填入阿里云百炼（qwen-vl-plus）或智谱（glm-4v-flash）Key。',
+    };
+  }
+  if (key.includes('LIVE_VLM_DAILY_CAP_REACHED')) {
+    return {
+      code: '429 / LIVE_VLM_DAILY_CAP_REACHED',
+      title: '平台今日公共识衣次数已达上限',
+      reason: '所有用户共用的公共识衣日上限已用满（并非你的个人账户余额问题）。',
+      fix: '请前往「个人 API 密钥」第 1 栏填入个人识衣 Key（qwen-vl-plus 或 glm-4v-flash），或等明天重置。',
+    };
+  }
+  if (key.includes('LIVE_VLM_REFRESH_COOLDOWN') || key.includes('LIVE_VLM_RATE_LIMITED')) {
+    return {
+      code: `429 / ${key || 'RATE_LIMITED'}`,
+      title: '识衣请求过于频繁',
+      reason: '短时间内重复刷新同一张截图或触发了识衣频次保护。',
+      fix: '请稍等几秒再试，不要连续点击强制重新识别。',
+    };
+  }
+  return diagnoseTryOnError(errorCode, status);
+}
+
 export function diagnoseTryOnError(
   errorCode: string | number | null | undefined,
   httpStatus?: number | null,

@@ -7,7 +7,12 @@ import {
   PLATFORM_TAG_OPTIONS,
   describeSizeChartSource,
 } from '@/lib/analyze-shared';
-import { getUserByokKeys } from '@/lib/byok-store';
+import { ApiErrorDiagnosisModal } from '@/components/ApiErrorDiagnosisModal';
+import {
+  type ErrorDiagnosisItem,
+  diagnoseVlmError,
+  getUserByokKeys,
+} from '@/lib/byok-store';
 import {
   ACCOUNT_LIFECYCLE_CHANNEL,
   type AccountLifecycleMessage,
@@ -145,6 +150,8 @@ export function GarmentAnalyzerWorkbench({
   const [compressingTarget, setCompressingTarget] = useState<'garment' | 'chart' | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorDiagnosis, setErrorDiagnosis] = useState<ErrorDiagnosisItem | null>(null);
+  const [showErrorModal, setShowErrorModal] = useState(false);
   const [statusBanner, setStatusBanner] = useState<{
     text: string;
     cacheHit?: boolean;
@@ -238,6 +245,8 @@ export function GarmentAnalyzerWorkbench({
     compressingRef.current = true;
     setCompressingTarget('garment');
     setErrorMsg(null);
+    setErrorDiagnosis(null);
+    setShowErrorModal(false);
     setStatusBanner(null);
 
     try {
@@ -569,6 +578,8 @@ export function GarmentAnalyzerWorkbench({
     analyzingRef.current = true;
     setAnalyzing(true);
     setErrorMsg(null);
+    setErrorDiagnosis(null);
+    setShowErrorModal(false);
     setStatusBanner(null);
 
     const controller = new AbortController();
@@ -612,6 +623,7 @@ export function GarmentAnalyzerWorkbench({
 
       const data = (await response.json().catch(() => ({}))) as {
         ok?: boolean;
+        error?: string;
         cacheHit?: boolean;
         analysis?: SerializedGarmentAnalysis;
         message?: string;
@@ -620,7 +632,11 @@ export function GarmentAnalyzerWorkbench({
       if (unmountedRef.current || destroyingRef.current) return;
 
       if (!response.ok || !data.analysis) {
-        setErrorMsg(data.message ?? '识衣解析未成功，请检查图片或稍后重试');
+        const msg = data.message ?? '识衣解析未成功，请检查图片或稍后重试';
+        closeSizeChartModal();
+        setErrorMsg(msg);
+        setErrorDiagnosis(diagnoseVlmError(data.error, response.status));
+        setShowErrorModal(true);
         return;
       }
 
@@ -771,6 +787,8 @@ export function GarmentAnalyzerWorkbench({
     setDraftChangedSinceSubmit(false);
     resetOptionalMetadataDraft();
     setErrorMsg(null);
+    setErrorDiagnosis(null);
+    setShowErrorModal(false);
     setStatusBanner(null);
   }
 
@@ -1792,6 +1810,13 @@ export function GarmentAnalyzerWorkbench({
           </div>
         </section>
       )}
+
+      <ApiErrorDiagnosisModal
+        open={showErrorModal && Boolean(errorMsg)}
+        errorMessage={errorMsg ?? ''}
+        diagnosis={errorDiagnosis}
+        onClose={() => setShowErrorModal(false)}
+      />
     </div>
   );
 }

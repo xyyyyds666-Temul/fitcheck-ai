@@ -2,7 +2,6 @@
 
 import { useEffect, useState } from 'react';
 import {
-  API_ERROR_DIAGNOSIS_LIST,
   type TryOnByokProvider,
   type UserByokKeys,
   type VlmByokProvider,
@@ -132,19 +131,19 @@ export function ByokKeyManagerCard({ userId }: ByokKeyManagerCardProps) {
         <div className="space-y-1">
           <div className="font-bold text-amber-950">识衣 / 尺码表 OCR 通道（文字与结构识别）</div>
           <p className="text-amber-900">
-            推荐 <strong>阿里云百炼 `qwen-vl-plus`</strong>（服务端环境变量
-            <code className="mx-1 rounded bg-white/80 px-1 py-0.5 text-[11px]">DASHSCOPE_API_KEY</code>
-            ），或免费备选智谱 `glm-4v-flash`（
-            <code className="mx-1 rounded bg-white/80 px-1 py-0.5 text-[11px]">ZHIPU_API_KEY</code>
+            推荐 <strong>阿里云百炼 qwen-vl-plus</strong>（服务端环境变量{' '}
+            <code className="rounded bg-white/80 px-1 py-0.5 text-[11px]">DASHSCOPE_API_KEY</code>
+            ），或免费备选智谱 glm-4v-flash（
+            <code className="rounded bg-white/80 px-1 py-0.5 text-[11px]">ZHIPU_API_KEY</code>
             ）。普通用户直接填入本页第 1 栏即可（仅存本机浏览器）。
           </p>
         </div>
         <div className="space-y-1">
           <div className="font-bold text-amber-950">试穿生图 / 叠穿通道（图片合成）</div>
           <p className="text-amber-900">
-            推荐 <strong>火山方舟 `doubao-seedream-5-0-pro-260628`</strong>（
+            推荐 <strong>火山方舟 doubao-seedream-5-0-pro-260628</strong>（
             <code className="rounded bg-white/80 px-1 py-0.5 text-[11px]">TRYON_VOLCENGINE_API_KEY</code>
-            ）；备选阿里云百炼 `aitryon-plus`（
+            ）；备选阿里云百炼 aitryon-plus（
             <code className="rounded bg-white/80 px-1 py-0.5 text-[11px]">TRYON_DASHSCOPE_API_KEY</code>
             ，不支持双上装/配饰）。
           </p>
@@ -338,7 +337,7 @@ export function ByokKeyManagerCard({ userId }: ByokKeyManagerCardProps) {
         <div className="rounded-2xl border border-zinc-200 bg-zinc-50/70 p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="font-bold text-zinc-900">
-              路线 A（推荐 · 试穿生图/叠穿）：火山方舟 `doubao-seedream-5-0-pro-260628`
+              路线 A（推荐 · 试穿生图/叠穿）：火山方舟 doubao-seedream-5-0-pro-260628
             </span>
             <a
               href="https://console.volcengine.com/ark"
@@ -403,18 +402,18 @@ export function ByokKeyManagerCard({ userId }: ByokKeyManagerCardProps) {
           <div className="grid gap-2 text-[11px] sm:grid-cols-4">
             <div className="rounded-xl border border-zinc-200 bg-white p-2.5">
               <div className="font-bold text-zinc-800">① 开通百炼服务</div>
-              <p className="mt-1 text-zinc-600">登录阿里云百炼并开通模型服务（如 `qwen-vl-plus`）。</p>
+              <p className="mt-1 text-zinc-600">登录阿里云百炼并开通模型服务（如 qwen-vl-plus）。</p>
             </div>
             <div className="rounded-xl border border-zinc-200 bg-white p-2.5">
               <div className="font-bold text-zinc-800">② 生成并区分 Key</div>
               <p className="mt-1 text-zinc-600">
-                进入「设置 → API-Key → 创建」。识衣百炼填<strong>第 1 栏</strong>（服务端变量 `DASHSCOPE_API_KEY`；智谱为 `ZHIPU_API_KEY`）。
+                进入「设置 → API-Key → 创建」。识衣百炼填<strong>第 1 栏</strong>（服务端变量 DASHSCOPE_API_KEY；智谱为 ZHIPU_API_KEY）。
               </p>
             </div>
             <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-2.5">
               <div className="font-bold text-amber-950">③ 若用于试穿（备选）</div>
               <p className="mt-1 text-amber-900">
-                需单独填到<strong>第 2 栏</strong>（`TRYON_DASHSCOPE_API_KEY`），且
+                需单独填到<strong>第 2 栏</strong>（TRYON_DASHSCOPE_API_KEY），且
                 <strong>不支持双上装/配饰</strong>叠加。
               </p>
             </div>
@@ -437,33 +436,9 @@ export function ByokKeyManagerCard({ userId }: ByokKeyManagerCardProps) {
         </div>
       </div>
 
-      {/* Error diagnosis reference table */}
-      <div className="mt-6 space-y-2.5 border-t border-zinc-100 pt-5">
-        <h3 className="text-sm font-bold text-zinc-900">调用模型失败常见原因与排查表</h3>
-        <div className="overflow-x-auto rounded-xl border border-zinc-200">
-          <table className="w-full min-w-[560px] text-left text-xs">
-            <thead className="bg-zinc-50 text-[11px] font-semibold text-zinc-600">
-              <tr>
-                <th className="px-3 py-2">状态码 / 错误码</th>
-                <th className="px-3 py-2">可能原因</th>
-                <th className="px-3 py-2">怎么解决</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-zinc-100 text-[11px]">
-              {API_ERROR_DIAGNOSIS_LIST.map((row) => (
-                <tr key={row.code} className="bg-white">
-                  <td className="px-3 py-2 font-mono font-semibold text-zinc-900">{row.code}</td>
-                  <td className="px-3 py-2 text-zinc-700">
-                    <div className="font-semibold text-zinc-800">{row.title}</div>
-                    <div className="text-zinc-500">{row.reason}</div>
-                  </td>
-                  <td className="px-3 py-2 text-zinc-600">{row.fix}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
+      <p className="mt-5 text-[11px] text-zinc-500">
+        提示：调用模型报错时，系统会自动弹窗说明具体原因和解决建议，无需手动查表。
+      </p>
     </section>
   );
 }
