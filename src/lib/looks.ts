@@ -15,6 +15,7 @@ import {
 } from './looks-shared';
 import { ProfileValidationError, assertNoRawImagePayload } from './profile';
 import type { StyleMemory } from './profile-shared';
+import { isValidPriorityRanking, type ScoreDimensionKey } from './scoring';
 import { TRYON_SLOT_KEYS, type TryOnSlotKey } from './tryon-shared';
 
 export class LooksValidationError extends Error {
@@ -38,6 +39,7 @@ interface StoredSlotsJsonPayload extends SerializedLookSlots {
 interface StoredStyleMemoryPayload {
   liked: string[];
   avoid: string[];
+  priorityRanking?: ScoreDimensionKey[];
   presetLocked?: boolean;
 }
 
@@ -277,11 +279,18 @@ function parseStoredStyleMemoryPayload(rawJson: string | null | undefined): Stor
     const parsed = JSON.parse(rawJson) as {
       liked?: unknown;
       avoid?: unknown;
+      priorityRanking?: unknown;
       presetLocked?: unknown;
     };
+    const priorityRanking: ScoreDimensionKey[] | undefined = isValidPriorityRanking(
+      parsed?.priorityRanking,
+    )
+      ? [...parsed.priorityRanking]
+      : undefined;
     return {
       liked: cleanStyleTagList(parsed?.liked),
       avoid: cleanStyleTagList(parsed?.avoid),
+      ...(priorityRanking ? { priorityRanking } : {}),
       presetLocked: parsed?.presetLocked === true,
     };
   } catch {
@@ -758,16 +767,25 @@ export async function updateUserLook(
       if (addedTags.length > 0) {
         finalMemory =
           targetKey === 'liked'
-            ? { liked: merged, avoid: prevMemory.avoid }
-            : { liked: prevMemory.liked, avoid: merged };
+            ? {
+                liked: merged,
+                avoid: prevMemory.avoid,
+                ...(prevMemory.priorityRanking ? { priorityRanking: prevMemory.priorityRanking } : {}),
+              }
+            : {
+                liked: prevMemory.liked,
+                avoid: merged,
+                ...(prevMemory.priorityRanking ? { priorityRanking: prevMemory.priorityRanking } : {}),
+              };
 
-        // Preserve `presetLocked` flag when persisting updated style memory tags.
+        // Preserve `presetLocked` and `priorityRanking` when persisting updated style memory tags.
         await tx.bodyProfile.update({
           where: { userId },
           data: {
             styleMemoryJson: JSON.stringify({
               liked: finalMemory.liked,
               avoid: finalMemory.avoid,
+              ...(prevMemory.priorityRanking ? { priorityRanking: prevMemory.priorityRanking } : {}),
               presetLocked: prevMemory.presetLocked === true,
             }),
           },

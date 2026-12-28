@@ -20,6 +20,7 @@ import {
   WARDROBE_CATEGORY_LABELS,
   type WardrobeCategory,
 } from './profile-shared';
+import { isValidPriorityRanking, type ScoreDimensionKey } from './scoring';
 
 export {
   BODY_SHAPE_OPTIONS,
@@ -204,9 +205,16 @@ function parseStoredStyleMemoryPayload(
     const parsed = JSON.parse(rawJson) as {
       liked?: unknown;
       avoid?: unknown;
+      priorityRanking?: unknown;
       presetLocked?: unknown;
     };
-    const base = normalizeStyleMemory({ liked: parsed?.liked, avoid: parsed?.avoid });
+    const base = normalizeStyleMemory({
+      liked: parsed?.liked,
+      avoid: parsed?.avoid,
+      ...(parsed?.priorityRanking !== undefined && isValidPriorityRanking(parsed.priorityRanking)
+        ? { priorityRanking: parsed.priorityRanking }
+        : {}),
+    });
     return {
       ...base,
       presetLocked: parsed?.presetLocked === true,
@@ -218,7 +226,11 @@ function parseStoredStyleMemoryPayload(
 
 export function parseStyleMemoryJson(rawJson: string | null | undefined): StyleMemory {
   const payload = parseStoredStyleMemoryPayload(rawJson);
-  return { liked: payload.liked, avoid: payload.avoid };
+  return {
+    liked: payload.liked,
+    avoid: payload.avoid,
+    ...(payload.priorityRanking ? { priorityRanking: payload.priorityRanking } : {}),
+  };
 }
 
 export function normalizeStyleMemory(input: unknown): StyleMemory {
@@ -226,7 +238,18 @@ export function normalizeStyleMemory(input: unknown): StyleMemory {
     return { liked: [], avoid: [] };
   }
   const obj = input as Record<string, unknown>;
-  assertAllowedTopLevelKeys(obj, ['liked', 'avoid']);
+  assertAllowedTopLevelKeys(obj, ['liked', 'avoid', 'priorityRanking']);
+
+  let priorityRanking: ScoreDimensionKey[] | undefined;
+  if (obj.priorityRanking !== undefined && obj.priorityRanking !== null) {
+    if (!isValidPriorityRanking(obj.priorityRanking)) {
+      throw new ProfileValidationError(
+        '评分权重排序必须包含全部 5 个维度且不能重复',
+        400,
+      );
+    }
+    priorityRanking = [...obj.priorityRanking];
+  }
 
   const cleanTags = (list: unknown): string[] => {
     if (!Array.isArray(list)) return [];
@@ -246,6 +269,7 @@ export function normalizeStyleMemory(input: unknown): StyleMemory {
   return {
     liked: cleanTags(obj.liked),
     avoid: cleanTags(obj.avoid),
+    ...(priorityRanking ? { priorityRanking } : {}),
   };
 }
 
@@ -276,6 +300,7 @@ export function serializeBodyProfile(profile: BodyProfile): SerializedBodyProfil
     styleMemory: {
       liked: parsedMemory.liked,
       avoid: parsedMemory.avoid,
+      ...(parsedMemory.priorityRanking ? { priorityRanking: parsedMemory.priorityRanking } : {}),
     },
     updatedAt: profile.updatedAt.toISOString(),
   };
@@ -443,11 +468,18 @@ export async function upsertBodyProfileAndPrivacy(
     const baseTags =
       input.styleMemory !== undefined
         ? normalizeStyleMemory(input.styleMemory)
-        : { liked: prevMemory.liked, avoid: prevMemory.avoid };
+        : {
+            liked: prevMemory.liked,
+            avoid: prevMemory.avoid,
+            ...(prevMemory.priorityRanking ? { priorityRanking: prevMemory.priorityRanking } : {}),
+          };
+
+    const nextPriorityRanking = baseTags.priorityRanking ?? prevMemory.priorityRanking;
 
     const styleMemoryJson = JSON.stringify({
       liked: baseTags.liked,
       avoid: baseTags.avoid,
+      ...(nextPriorityRanking ? { priorityRanking: nextPriorityRanking } : {}),
       presetLocked: nextPresetLocked,
     });
 
@@ -554,6 +586,7 @@ export async function updatePrivacySettings(
         const nextMemJson = JSON.stringify({
           liked: prevMem.liked,
           avoid: prevMem.avoid,
+          ...(prevMem.priorityRanking ? { priorityRanking: prevMem.priorityRanking } : {}),
           presetLocked: true,
         });
         await tx.bodyProfile.update({
@@ -575,6 +608,7 @@ export async function updatePrivacySettings(
         const nextMemJson = JSON.stringify({
           liked: prevMem.liked,
           avoid: prevMem.avoid,
+          ...(prevMem.priorityRanking ? { priorityRanking: prevMem.priorityRanking } : {}),
           presetLocked: false,
         });
         await tx.bodyProfile.update({

@@ -9,6 +9,7 @@ import {
   evaluateGarmentFit,
 } from './fit-engine';
 import { WARDROBE_CATEGORIES, type WardrobeCategory } from './profile-shared';
+import { type ScoreBreakdown, isValidPriorityRanking } from './scoring';
 import {
   MAX_SIZE_CHART_IMAGES,
   type ParsedGarmentSpecs,
@@ -208,14 +209,25 @@ function buildDay3PreliminaryFitReport(specs: ParsedGarmentSpecs): PreliminaryFi
 function parseFitStyleMemory(rawJson: string | null | undefined): FitStyleMemory {
   if (!rawJson) return { liked: [], avoid: [] };
   try {
-    const parsed = JSON.parse(rawJson) as { liked?: unknown; avoid?: unknown };
+    const parsed = JSON.parse(rawJson) as {
+      liked?: unknown;
+      avoid?: unknown;
+      priorityRanking?: unknown;
+    };
     const liked = Array.isArray(parsed.liked)
       ? parsed.liked.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
       : [];
     const avoid = Array.isArray(parsed.avoid)
       ? parsed.avoid.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
       : [];
-    return { liked, avoid };
+    const priorityRanking = isValidPriorityRanking(parsed.priorityRanking)
+      ? [...parsed.priorityRanking]
+      : undefined;
+    return {
+      liked,
+      avoid,
+      ...(priorityRanking ? { priorityRanking } : {}),
+    };
   } catch {
     return { liked: [], avoid: [] };
   }
@@ -344,6 +356,11 @@ function safeParseStoredFitReport(
         styleMemoryHits: Array.isArray(parsed.styleMemoryHits)
           ? parsed.styleMemoryHits.filter((x): x is string => typeof x === 'string').slice(0, 6)
           : [],
+        ...(parsed.scoreBreakdown &&
+        typeof parsed.scoreBreakdown === 'object' &&
+        Array.isArray((parsed.scoreBreakdown as ScoreBreakdown).items)
+          ? { scoreBreakdown: parsed.scoreBreakdown as ScoreBreakdown }
+          : {}),
       };
     }
   } catch {
@@ -716,10 +733,13 @@ export async function analyzeGarmentForUser(
     if (cachedSpecs && cacheContextMatches) {
       // Always re-evaluate deterministic fit report against the user's latest BodyProfile & WardrobeItems (0ms CPU, 0 upstream AI calls).
       const fitCtx = await loadUserFitContext(db, userId);
+      const effectivePrice = priceCny !== undefined ? priceCny : existing.priceCny;
+      const priceChanged = effectivePrice !== existing.priceCny;
       const { fitReport: freshFitReport, wardrobeScore: freshWardrobeScore } = evaluateGarmentFit(
         cachedSpecs,
         fitCtx.bodyProfile,
         fitCtx.wardrobeItems,
+        { priceCny: effectivePrice, forceHeuristicValue: priceChanged },
       );
       const freshFitReportJson = JSON.stringify(freshFitReport);
 
@@ -776,6 +796,9 @@ export async function analyzeGarmentForUser(
     );
   }
 
+  const fitCtx = await loadUserFitContext(db, userId);
+  const resolvedPrice = priceCny !== undefined ? priceCny : (existing?.priceCny ?? null);
+
   let parsedSpecs: ParsedGarmentSpecs;
   try {
     parsedSpecs = await analyzeGarmentWithVlm({
@@ -783,6 +806,14 @@ export async function analyzeGarmentForUser(
       sizeChartImage: sizeChartImages[0] ?? null,
       sizeChartImages,
       clientHintColor,
+      scoringContext: {
+        priceCny: resolvedPrice,
+        heightCm: fitCtx.bodyProfile?.heightCm ?? null,
+        weightKg: fitCtx.bodyProfile?.weightKg ?? null,
+        bodyShape: fitCtx.bodyProfile?.bodyShape ?? null,
+        skinTone: fitCtx.bodyProfile?.skinTone ?? null,
+        wardrobeSummary: fitCtx.wardrobeItems.map(item => `${item.color}${item.name}`),
+      },
       provider: effectiveProvider,
       byokApiKey,
       fetchImpl: options.fetchImpl,
@@ -802,11 +833,11 @@ export async function analyzeGarmentForUser(
     throw err;
   }
 
-  const fitCtx = await loadUserFitContext(db, userId);
   const { fitReport, wardrobeScore } = evaluateGarmentFit(
     parsedSpecs,
     fitCtx.bodyProfile,
     fitCtx.wardrobeItems,
+    { priceCny: resolvedPrice },
   );
 
   let saved: GarmentAnalysis;
@@ -891,6 +922,7 @@ export async function listUserGarmentAnalyses(
       serialized.parsedSpecs,
       fitCtx.bodyProfile,
       fitCtx.wardrobeItems,
+      { priceCny: row.priceCny },
     );
     return {
       ...serialized,

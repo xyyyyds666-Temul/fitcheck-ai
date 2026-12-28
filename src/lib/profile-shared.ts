@@ -42,12 +42,15 @@ export const SKIN_TONE_OPTIONS = [
   '小麦健康色',
 ] as const;
 
+import type { ScoreDimensionKey } from './scoring';
+
 export const MAX_WARDROBE_ITEMS_PER_USER = 50;
 export const DESTROY_CONFIRM_PHRASE = 'DESTROY';
 
 export interface StyleMemory {
   liked: string[];
   avoid: string[];
+  priorityRanking?: ScoreDimensionKey[];
 }
 
 export interface SerializedBodyProfile {
