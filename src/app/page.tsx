@@ -1,10 +1,8 @@
 import Link from 'next/link';
-import { GarmentAnalyzerWorkbench } from '@/components/GarmentAnalyzerWorkbench';
 import { OnboardingWizardModal } from '@/components/OnboardingWizardModal';
-import { TryOnWorkbench } from '@/components/TryOnWorkbench';
+import { StudioWorkbench } from '@/components/StudioWorkbench';
 import { listUserGarmentAnalyses } from '@/lib/analyze';
 import { getCurrentUser } from '@/lib/auth';
-import { getPrismaClient } from '@/lib/db';
 import { buildLiveQuotaSummary } from '@/lib/quota';
 
 const PRIVACY_LABELS: Record<string, string> = {
@@ -67,10 +65,6 @@ export default async function HomePage() {
 
   const quota = await buildLiveQuotaSummary(user);
   const initialAnalyses = await listUserGarmentAnalyses(user.id, 16);
-  const bodyProfileMeta = await getPrismaClient().bodyProfile.findUnique({
-    where: { userId: user.id },
-    select: { presetAvatarId: true },
-  });
 
   return (
     <div className="space-y-6">
@@ -142,29 +136,13 @@ export default async function HomePage() {
         </div>
       </section>
 
-      <GarmentAnalyzerWorkbench
-        userId={user.id}
-        activeVlmProvider={quota.vlmProvider}
-        hasBodyProfile={user.hasBodyProfile}
-        initialAnalyses={initialAnalyses}
-      />
-
-      <TryOnWorkbench
+      <StudioWorkbench
         userId={user.id}
         initialDailyRemaining={quota.dailyFreeTryOnRemaining}
         dailyFreeLimit={quota.dailyFreeTryOnLimit}
         defaultTryOnProvider={quota.tryOnProvider}
-        defaultPrivacyMode={user.privacyMode}
-        defaultPresetAvatarId={bodyProfileMeta?.presetAvatarId ?? undefined}
-        recentAnalyses={initialAnalyses.map((a) => ({
-          id: a.id,
-          title: a.title || a.parsedSpecs?.garmentName || '未命名商品',
-          category: a.category,
-          platformTag: a.platformTag,
-          priceCny: a.priceCny,
-          recommendedSize: a.fitReport?.recommendedSize ?? null,
-          wardrobeScore: a.wardrobeScore,
-        }))}
+        activeVlmProvider={quota.vlmProvider}
+        initialAnalyses={initialAnalyses}
       />
       <OnboardingWizardModal
         userId={user.id}
