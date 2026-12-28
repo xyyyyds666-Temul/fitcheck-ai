@@ -13,22 +13,30 @@ import {
 import {
   ACCOUNT_LIFECYCLE_CHANNEL,
   type AccountLifecycleMessage,
+  type LocalResultRecord,
+  deleteLocalGarmentThumb,
+  listLocalGarmentThumbs,
+  listLocalTryOnResults,
   reconcileLocalAvatarWithPrivacyMode,
+  saveLocalGarmentThumb,
   saveLocalTryOnResult,
 } from '@/lib/idb-media';
 import {
   processLocalAvatarImage,
   processLocalGarmentScreenshot,
+  processLocalWardrobeThumbnail,
 } from '@/lib/image-privacy';
-import { PLATFORM_TAG_OPTIONS } from '@/lib/looks-shared';
+import { PLATFORM_TAG_OPTIONS, type SerializedTryOnLook } from '@/lib/looks-shared';
+import type { SerializedWardrobeItem } from '@/lib/profile-shared';
 import type { TryOnProviderKind, VlmProviderKind } from '@/lib/quota';
 import type { TryOnSlotKey } from '@/lib/tryon-shared';
 
-export type StudioCategoryTab = 'all' | 'top' | 'bottom' | 'outerwear' | 'shoes' | 'accessory';
+export type StudioCategoryTab = 'all' | 'daily' | 'top' | 'bottom' | 'outerwear' | 'shoes' | 'accessory';
 export type StudioSlotKey = 'top' | 'outerwear' | 'bottom' | 'shoes' | 'accessory';
 
 const CATEGORY_TABS: ReadonlyArray<{ key: StudioCategoryTab; label: string }> = [
   { key: 'all', label: '全部' },
+  { key: 'daily', label: '日常' },
   { key: 'top', label: '上装' },
   { key: 'bottom', label: '下装' },
   { key: 'outerwear', label: '外套' },
@@ -46,10 +54,11 @@ const STUDIO_SLOTS: ReadonlyArray<{ key: StudioSlotKey; label: string; short: st
 
 interface LibraryGarment {
   id: string;
-  category: Exclude<StudioCategoryTab, 'all'>;
+  category: Exclude<StudioCategoryTab, 'all' | 'daily'>;
   name: string;
   imageDataUrl: string;
   createdAt: number;
+  isDailyWardrobe?: boolean;
 }
 
 interface StudioWorkbenchProps {
@@ -59,6 +68,88 @@ interface StudioWorkbenchProps {
   defaultTryOnProvider: TryOnProviderKind;
   activeVlmProvider: VlmProviderKind;
   initialAnalyses: SerializedGarmentAnalysis[];
+  initialWardrobeItems?: SerializedWardrobeItem[];
+  initialLooks?: SerializedTryOnLook[];
+}
+
+interface StoredStudioGarmentMeta {
+  id: string;
+  category: Exclude<StudioCategoryTab, 'all' | 'daily'>;
+  name: string;
+  createdAt: number;
+}
+
+function buildStudioGarmentsMetaKey(userId: string): string {
+  return `fitcheck:${userId}:studio-garments`;
+}
+
+function buildAnalysisTryOnMapKey(userId: string): string {
+  return `fitcheck:${userId}:studio-analysis-tryon`;
+}
+
+function buildTryOnToAnalysisMapKey(userId: string): string {
+  return `fitcheck:${userId}:studio-tryon-to-analysis`;
+}
+
+function buildGarmentToAnalysisMapKey(userId: string): string {
+  return `fitcheck:${userId}:studio-garment-to-analysis`;
+}
+
+function readRecordMap(storageKey: string): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeRecordMap(storageKey: string, map: Record<string, string>): void {
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors.
+  }
+}
+
+function readStudioGarmentsMeta(userId: string): StoredStudioGarmentMeta[] {
+  try {
+    const raw = localStorage.getItem(buildStudioGarmentsMetaKey(userId));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeStudioGarmentsMeta(userId: string, items: StoredStudioGarmentMeta[]): void {
+  try {
+    localStorage.setItem(buildStudioGarmentsMetaKey(userId), JSON.stringify(items));
+  } catch {
+    // Ignore storage quota errors.
+  }
+}
+
+function readAnalysisTryOnMap(userId: string): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(buildAnalysisTryOnMapKey(userId));
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeAnalysisTryOnMap(userId: string, map: Record<string, string>): void {
+  try {
+    localStorage.setItem(buildAnalysisTryOnMapKey(userId), JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors.
+  }
 }
 
 function blobToDataUrl(blob: Blob): Promise<string> {
@@ -83,6 +174,44 @@ function mapStudioSlotToApiSlot(slot: StudioSlotKey): TryOnSlotKey {
   return slot;
 }
 
+function mapWardrobeCategoryToStudioSlot(cat: string): StudioSlotKey {
+  if (cat === 'bottom') return 'bottom';
+  if (cat === 'outerwear') return 'outerwear';
+  if (cat === 'accessory') return 'accessory';
+  return 'top';
+}
+
+const GENERIC_GARMENT_TITLES = new Set([
+  '上装',
+  '下装',
+  '外套',
+  '鞋子',
+  '配饰',
+  '单品',
+  '日常',
+  '拖入单品',
+  '历史识衣单品',
+  '未命名商品',
+]);
+
+function isSpecificGarmentTitle(title: string): boolean {
+  const trimmed = title.trim();
+  return trimmed.length >= 2 && !GENERIC_GARMENT_TITLES.has(trimmed);
+}
+
+function getPrimaryEquippedItem(
+  slots: Partial<Record<StudioSlotKey, LibraryGarment>>,
+): LibraryGarment | null {
+  return (
+    slots.top ??
+    slots.outerwear ??
+    slots.bottom ??
+    slots.shoes ??
+    slots.accessory ??
+    null
+  );
+}
+
 export function StudioWorkbench({
   userId,
   initialDailyRemaining,
@@ -90,10 +219,19 @@ export function StudioWorkbench({
   defaultTryOnProvider,
   activeVlmProvider,
   initialAnalyses,
+  initialWardrobeItems = [],
+  initialLooks = [],
 }: StudioWorkbenchProps) {
-  // Left column: library items + tabs
+  // Left column: library items + tabs + daily wardrobe local thumbs
   const [activeTab, setActiveTab] = useState<StudioCategoryTab>('top');
   const [libraryItems, setLibraryItems] = useState<LibraryGarment[]>([]);
+  const [wardrobeThumbs, setWardrobeThumbs] = useState<Record<string, string>>({});
+  const [localTryOnRecords, setLocalTryOnRecords] = useState<
+    Array<{ rec: LocalResultRecord; dataUrl: string }>
+  >([]);
+  const [analysisTryOnMap, setAnalysisTryOnMap] = useState<Record<string, string>>({});
+  const [tryOnToAnalysisMap, setTryOnToAnalysisMap] = useState<Record<string, string>>({});
+  const [garmentToAnalysisMap, setGarmentToAnalysisMap] = useState<Record<string, string>>({});
   const [draggingGarmentId, setDraggingGarmentId] = useState<string | null>(null);
   const [dragOverSlot, setDragOverSlot] = useState<StudioSlotKey | null>(null);
   const [uploadingFiles, setUploadingFiles] = useState(false);
@@ -122,6 +260,7 @@ export function StudioWorkbench({
   const [selectedAnalysisId, setSelectedAnalysisId] = useState<string | null>(
     initialAnalyses[0]?.id ?? null,
   );
+  const [unlinkedTryOnSelected, setUnlinkedTryOnSelected] = useState(false);
   const [sizeChartDataUrls, setSizeChartDataUrls] = useState<string[]>([]);
   const [analyzing, setAnalyzing] = useState(false);
   const [showSizeTable, setShowSizeTable] = useState(false);
@@ -133,6 +272,26 @@ export function StudioWorkbench({
   const [byokNotice, setByokNotice] = useState<string | null>(null);
 
   const userOverrodeAvatarRef = useRef(false);
+  const equippedRef = useRef<Partial<Record<StudioSlotKey, LibraryGarment>>>({});
+  equippedRef.current = equipped;
+  const pendingRecallAnalysisIdRef = useRef<string | null>(initialAnalyses[0]?.id ?? null);
+  const currentResultGarmentIdRef = useRef<string | null>(null);
+  const tryOnReqSeqRef = useRef(0);
+  const analyzeReqSeqRef = useRef(0);
+  const dropFileSeqRef = useRef(0);
+  const destroyedRef = useRef(false);
+  const garmentToAnalysisMapRef = useRef<Record<string, string>>({});
+  garmentToAnalysisMapRef.current = garmentToAnalysisMap;
+  const analysesRef = useRef<SerializedGarmentAnalysis[]>(initialAnalyses);
+  analysesRef.current = analyses;
+
+  function invalidateInFlightInteractions() {
+    tryOnReqSeqRef.current += 1;
+    analyzeReqSeqRef.current += 1;
+    dropFileSeqRef.current += 1;
+    setIsGenerating(false);
+    setAnalyzing(false);
+  }
 
   // Load saved exclusive model / photo from IndexedDB
   useEffect(() => {
@@ -152,9 +311,90 @@ export function StudioWorkbench({
     };
 
     loadAvatar();
+    setAnalysisTryOnMap(readAnalysisTryOnMap(userId));
+    setTryOnToAnalysisMap(readRecordMap(buildTryOnToAnalysisMapKey(userId)));
+    setGarmentToAnalysisMap(readRecordMap(buildGarmentToAnalysisMapKey(userId)));
+
+    // Hydrate daily wardrobe thumbs, persisted studio garments, AND previously analyzed garment thumbs from IndexedDB.
+    void listLocalGarmentThumbs(userId)
+      .then(async (records) => {
+        const wMap: Record<string, string> = {};
+        const studioBlobMap = new Map<string, string>();
+        const analysisBlobMap = new Map<string, string>();
+        for (const rec of records) {
+          try {
+            const url = await blobToDataUrl(rec.blob);
+            if (rec.itemId.startsWith('analysis:')) {
+              analysisBlobMap.set(rec.itemId.slice('analysis:'.length), url);
+            } else if (rec.itemId.startsWith('studio:')) {
+              studioBlobMap.set(rec.itemId.slice('studio:'.length), url);
+            } else {
+              wMap[rec.itemId] = url;
+            }
+          } catch {
+            // Skip unreadable thumbnail.
+          }
+        }
+        if (cancelled) return;
+        setWardrobeThumbs(wMap);
+
+        const metas = readStudioGarmentsMeta(userId);
+        const hydratedStudio: LibraryGarment[] = [];
+        for (const meta of metas) {
+          const url = studioBlobMap.get(meta.id);
+          if (!url) continue;
+          hydratedStudio.push({
+            id: meta.id,
+            category: meta.category,
+            name: meta.name,
+            imageDataUrl: url,
+            createdAt: meta.createdAt,
+          });
+        }
+
+        // Also surface previously analyzed garments from IndexedDB (`analysis:<id>`) so users never have to re-upload them.
+        const hydratedFromAnalyses: LibraryGarment[] = [];
+        for (const a of initialAnalyses) {
+          const url = analysisBlobMap.get(a.id);
+          if (!url) continue;
+          hydratedFromAnalyses.push({
+            id: `analysis-${a.id}`,
+            category: mapWardrobeCategoryToStudioSlot(a.category),
+            name: (a.title || a.parsedSpecs?.garmentName || '历史识衣单品').slice(0, 24),
+            imageDataUrl: url,
+            createdAt: new Date(a.createdAt).getTime() || 0,
+          });
+        }
+
+        if (hydratedStudio.length > 0 || hydratedFromAnalyses.length > 0) {
+          setLibraryItems([...hydratedStudio, ...hydratedFromAnalyses]);
+        }
+      })
+      .catch(() => {});
+
+    // Hydrate local try-on result images so selecting a historical analysis auto-shows its matching try-on image.
+    void listLocalTryOnResults(userId)
+      .then(async (records) => {
+        const loaded: Array<{ rec: LocalResultRecord; dataUrl: string }> = [];
+        for (const rec of records) {
+          try {
+            const dataUrl = await blobToDataUrl(rec.blob);
+            loaded.push({ rec, dataUrl });
+          } catch {
+            // Skip unreadable result blob.
+          }
+        }
+        if (!cancelled) {
+          setLocalTryOnRecords(loaded);
+        }
+      })
+      .catch(() => {});
     const onUpdated = () => {
       userOverrodeAvatarRef.current = false;
       loadAvatar();
+      setAnalysisTryOnMap(readAnalysisTryOnMap(userId));
+      setTryOnToAnalysisMap(readRecordMap(buildTryOnToAnalysisMapKey(userId)));
+      setGarmentToAnalysisMap(readRecordMap(buildGarmentToAnalysisMapKey(userId)));
     };
     window.addEventListener('fitcheck:avatar-updated', onUpdated);
 
@@ -164,11 +404,34 @@ export function StudioWorkbench({
         channel = new BroadcastChannel(ACCOUNT_LIFECYCLE_CHANNEL);
         channel.onmessage = (event: MessageEvent<AccountLifecycleMessage>) => {
           if (event.data?.userId === userId && event.data.type === 'ACCOUNT_DESTROYED') {
+            destroyedRef.current = true;
+            userOverrodeAvatarRef.current = false;
+            pendingRecallAnalysisIdRef.current = null;
+            currentResultGarmentIdRef.current = null;
+            tryOnReqSeqRef.current += 1;
+            analyzeReqSeqRef.current += 1;
+            dropFileSeqRef.current += 1;
+            setIsGenerating(false);
+            setAnalyzing(false);
+            setUploadingFiles(false);
+            setSavingLook(false);
+            setSaveNotice(null);
             setAvatarDataUrl(null);
             setSavedDefaultAvatarUrl(null);
             setResultImageUrl(null);
+            setCurrentLocalKey(null);
+            setShowOriginalAvatar(false);
             setLibraryItems([]);
+            setWardrobeThumbs({});
+            setLocalTryOnRecords([]);
             setEquipped({});
+            setAnalyses([]);
+            setSelectedAnalysisId(null);
+            setUnlinkedTryOnSelected(false);
+            setAnalysisTryOnMap({});
+            setTryOnToAnalysisMap({});
+            setGarmentToAnalysisMap({});
+            setSizeChartDataUrls([]);
           }
         };
       } catch {
@@ -183,10 +446,28 @@ export function StudioWorkbench({
     };
   }, [userId]);
 
+  const dailyWardrobeCards = useMemo<LibraryGarment[]>(() => {
+    const out: LibraryGarment[] = [];
+    for (const item of initialWardrobeItems) {
+      const url = wardrobeThumbs[item.id];
+      if (!url) continue;
+      out.push({
+        id: `daily-${item.id}`,
+        category: mapWardrobeCategoryToStudioSlot(item.category),
+        name: item.name,
+        imageDataUrl: url,
+        createdAt: 0,
+        isDailyWardrobe: true,
+      });
+    }
+    return out;
+  }, [initialWardrobeItems, wardrobeThumbs]);
+
   const filteredItems = useMemo(() => {
-    if (activeTab === 'all') return libraryItems;
+    if (activeTab === 'daily') return dailyWardrobeCards;
+    if (activeTab === 'all') return [...libraryItems, ...dailyWardrobeCards];
     return libraryItems.filter((item) => item.category === activeTab);
-  }, [libraryItems, activeTab]);
+  }, [libraryItems, dailyWardrobeCards, activeTab]);
 
   const equippedList = useMemo(() => {
     return STUDIO_SLOTS.map((slot) => ({
@@ -205,6 +486,98 @@ export function StudioWorkbench({
     return analyses[0] ?? null;
   }, [analyses, selectedAnalysisId]);
 
+  function resolveValidAnalysisIdForGarment(item: LibraryGarment | null): string | null {
+    if (!item) return null;
+    const candidate =
+      garmentToAnalysisMap[item.id] ??
+      (item.id.startsWith('analysis-') ? item.id.slice('analysis-'.length) : null);
+    if (!candidate) return null;
+    return analyses.some((a) => a.id === candidate) ? candidate : null;
+  }
+
+  function findTryOnRecordForAnalysis(analysisId: string) {
+    const chosen = analyses.find((a) => a.id === analysisId);
+    const titleNeedle = (chosen?.title || chosen?.parsedSpecs?.garmentName || '').trim();
+    const byKey = new Map(localTryOnRecords.map((x) => [x.rec.key, x]));
+
+    // 1. Match saved PK look linked to this analysisId
+    const matchedLook = initialLooks.find(
+      (l) => l.linkedAnalyses.some((la) => la.id === analysisId) && byKey.has(l.localImageKey),
+    );
+    if (matchedLook) return byKey.get(matchedLook.localImageKey)!;
+
+    // 2. Direct per-image `localImageKey -> analysisId` mapping (newest matching image wins)
+    for (const entry of localTryOnRecords) {
+      if (tryOnToAnalysisMap[entry.rec.key] === analysisId) {
+        return entry;
+      }
+    }
+
+    // 3. Legacy direct studio analysis -> localImageKey mapping
+    const mappedKey = analysisTryOnMap[analysisId];
+    if (mappedKey && byKey.has(mappedKey)) return byKey.get(mappedKey)!;
+
+    // 4. Fallback match by specific title inside IndexedDB slotSummary (guards against short/generic names)
+    if (isSpecificGarmentTitle(titleNeedle)) {
+      const byTitle = localTryOnRecords.find((x) =>
+        (x.rec.slotSummary ?? '').includes(titleNeedle),
+      );
+      if (byTitle) return byTitle;
+    }
+    return null;
+  }
+
+  function findAnalysisIdForTryOnRecord(rec: LocalResultRecord): string | null {
+    // 1. Exact per-image binding (`localImageKey -> analysisId`), never overwritten by later generations!
+    const directId = tryOnToAnalysisMap[rec.key];
+    if (directId && analyses.some((a) => a.id === directId)) {
+      return directId;
+    }
+
+    // 2. Reverse lookup in saved PK looks (`TryOnLook.localImageKey`)
+    const matchedLook = initialLooks.find(
+      (l) => l.localImageKey === rec.key && l.linkedAnalyses.length > 0,
+    );
+    if (matchedLook) {
+      return matchedLook.linkedAnalyses[0].id;
+    }
+
+    // 3. Legacy reverse lookup in studio `analysisId -> localImageKey` map
+    for (const [analysisId, key] of Object.entries(analysisTryOnMap)) {
+      if (key === rec.key && analyses.some((a) => a.id === analysisId)) {
+        return analysisId;
+      }
+    }
+
+    // 4. Fallback match by specific title contained in `slotSummary`
+    const summary = (rec.slotSummary ?? '').trim();
+    if (summary) {
+      const byTitle = analyses.find((a) => {
+        const needle = (a.title || a.parsedSpecs?.garmentName || '').trim();
+        return isSpecificGarmentTitle(needle) && summary.includes(needle);
+      });
+      if (byTitle) return byTitle.id;
+    }
+
+    return null;
+  }
+
+  // Only auto-recall when explicitly waiting for a specific analysis ID (initial load or selecting an analyzed garment).
+  // Never overwrite a freshly generated image or a user-clicked unlinked thumbnail!
+  useEffect(() => {
+    const targetId = pendingRecallAnalysisIdRef.current;
+    if (!targetId || unlinkedTryOnSelected || localTryOnRecords.length === 0) return;
+    if (activeAnalysis?.id !== targetId) return;
+    const hit = findTryOnRecordForAnalysis(targetId);
+    if (hit) {
+      setResultImageUrl(hit.dataUrl);
+      setCurrentLocalKey(hit.rec.key);
+      setShowOriginalAvatar(false);
+      pendingRecallAnalysisIdRef.current = null;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeAnalysis?.id, unlinkedTryOnSelected, localTryOnRecords, analysisTryOnMap, tryOnToAnalysisMap]);
+
   const completenessPct = Math.round((equippedList.length / STUDIO_SLOTS.length) * 100);
   const displayedStageUrl = showOriginalAvatar ? avatarDataUrl : resultImageUrl ?? avatarDataUrl;
 
@@ -219,29 +592,63 @@ export function StudioWorkbench({
     setShowErrorModal(true);
   }
 
-  async function ingestGarmentFiles(files: File[], targetCategory?: Exclude<StudioCategoryTab, 'all'>) {
+  async function ingestGarmentFiles(files: File[], targetCategory?: Exclude<StudioCategoryTab, 'all' | 'daily'>) {
     const imageFiles = files.filter((f) => f.type.startsWith('image/'));
     if (imageFiles.length === 0) return;
 
-    const category: Exclude<StudioCategoryTab, 'all'> =
-      targetCategory ?? (activeTab === 'all' ? 'top' : activeTab);
+    const category: Exclude<StudioCategoryTab, 'all' | 'daily'> =
+      targetCategory ?? (activeTab === 'all' || activeTab === 'daily' ? 'top' : activeTab);
 
     setUploadingFiles(true);
     try {
       const added: LibraryGarment[] = [];
       for (const file of imageFiles) {
+        if (destroyedRef.current) return;
         const processed = await processLocalGarmentScreenshot(file);
+        if (destroyedRef.current) return;
         const rawName = file.name.replace(/\.[^.]+$/, '').trim();
         const isGeneric = /^(image|pasted-screenshot|blob)$/i.test(rawName);
+        const newId = `g-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        const name = isGeneric
+          ? `${CATEGORY_TABS.find((t) => t.key === category)?.label ?? '单品'}`
+          : rawName.slice(0, 24);
+        const createdAt = Date.now();
+
+        // Persist image blob in browser IndexedDB (zero cloud storage).
+        try {
+          const blob = await dataUrlToBlob(processed.dataUrl);
+          if (destroyedRef.current) return;
+          await saveLocalGarmentThumb(userId, `studio:${newId}`, blob);
+        } catch {
+          if (destroyedRef.current) return;
+          // Keep in memory even if IDB quota is full.
+        }
+        if (destroyedRef.current) return;
+
         added.push({
-          id: `g-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          id: newId,
           category,
-          name: isGeneric ? `${CATEGORY_TABS.find((t) => t.key === category)?.label ?? '单品'}` : rawName.slice(0, 24),
+          name,
           imageDataUrl: processed.dataUrl,
-          createdAt: Date.now(),
+          createdAt,
         });
       }
-      setLibraryItems((prev) => [...added, ...prev]);
+      if (destroyedRef.current) return;
+      setLibraryItems((prev) => {
+        const next = [...added, ...prev];
+        writeStudioGarmentsMeta(
+          userId,
+          next
+            .filter((item) => !item.id.startsWith('analysis-'))
+            .map((item) => ({
+              id: item.id,
+              category: item.category,
+              name: item.name,
+              createdAt: item.createdAt,
+            })),
+        );
+        return next;
+      });
     } catch {
       showDiagnosisError('部分单品图片读取或压缩失败，请检查文件格式（JPG/PNG/WebP）。', null);
     } finally {
@@ -290,15 +697,63 @@ export function StudioWorkbench({
     }
   }
 
+  function syncRightPanelToEquipped(nextEquipped: Partial<Record<StudioSlotKey, LibraryGarment>>) {
+    // Switching/removing equipped garments invalidates any in-flight try-on, analyze, or file-drop completion.
+    invalidateInFlightInteractions();
+    const primary = getPrimaryEquippedItem(nextEquipped);
+    if (!primary) {
+      pendingRecallAnalysisIdRef.current = null;
+      currentResultGarmentIdRef.current = null;
+      setUnlinkedTryOnSelected(true);
+      setResultImageUrl(null);
+      setCurrentLocalKey(null);
+      setShowOriginalAvatar(false);
+      return;
+    }
+
+    const realId = resolveValidAnalysisIdForGarment(primary);
+    if (realId) {
+      setUnlinkedTryOnSelected(false);
+      setSelectedAnalysisId(realId);
+      const hit = findTryOnRecordForAnalysis(realId);
+      if (hit) {
+        pendingRecallAnalysisIdRef.current = null;
+        currentResultGarmentIdRef.current = primary.id;
+        setResultImageUrl(hit.dataUrl);
+        setCurrentLocalKey(hit.rec.key);
+        setShowOriginalAvatar(false);
+      } else {
+        pendingRecallAnalysisIdRef.current = realId;
+        currentResultGarmentIdRef.current = null;
+        setResultImageUrl(null);
+        setCurrentLocalKey(null);
+        setShowOriginalAvatar(false);
+      }
+    } else {
+      pendingRecallAnalysisIdRef.current = null;
+      setUnlinkedTryOnSelected(true);
+      if (currentResultGarmentIdRef.current !== primary.id) {
+        currentResultGarmentIdRef.current = null;
+        setResultImageUrl(null);
+        setCurrentLocalKey(null);
+        setShowOriginalAvatar(false);
+      }
+    }
+  }
+
   function handleDropOnSlot(slotKey: StudioSlotKey, e: DragEvent) {
     e.preventDefault();
     setDragOverSlot(null);
 
     const draggedId = e.dataTransfer.getData('text/fitcheck-garment-id') || draggingGarmentId;
     if (draggedId) {
-      const found = libraryItems.find((item) => item.id === draggedId);
+      const found =
+        libraryItems.find((item) => item.id === draggedId) ??
+        dailyWardrobeCards.find((item) => item.id === draggedId);
       if (found) {
-        setEquipped((prev) => ({ ...prev, [slotKey]: found }));
+        const nextEquipped = { ...equipped, [slotKey]: found };
+        setEquipped(nextEquipped);
+        syncRightPanelToEquipped(nextEquipped);
         setDraggingGarmentId(null);
         return;
       }
@@ -308,29 +763,63 @@ export function StudioWorkbench({
       f.type.startsWith('image/'),
     );
     if (droppedFiles.length > 0) {
+      const seq = ++dropFileSeqRef.current;
       void (async () => {
         const processed = await processLocalGarmentScreenshot(droppedFiles[0]);
+        if (destroyedRef.current || seq !== dropFileSeqRef.current) return;
+        const newId = `g-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        const rawName = droppedFiles[0].name.replace(/\.[^.]+$/, '').slice(0, 24).trim();
         const newItem: LibraryGarment = {
-          id: `g-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          id: newId,
           category: slotKey,
-          name: droppedFiles[0].name.replace(/\.[^.]+$/, '').slice(0, 24) || '拖入单品',
+          name: rawName || '拖入单品',
           imageDataUrl: processed.dataUrl,
           createdAt: Date.now(),
         };
-        setLibraryItems((prev) => [newItem, ...prev]);
-        setEquipped((prev) => ({ ...prev, [slotKey]: newItem }));
+        try {
+          const blob = await dataUrlToBlob(processed.dataUrl);
+          if (destroyedRef.current || seq !== dropFileSeqRef.current) return;
+          await saveLocalGarmentThumb(userId, `studio:${newId}`, blob);
+        } catch {
+          if (destroyedRef.current) return;
+          // Ignore IDB write errors when account is active.
+        }
+        if (destroyedRef.current || seq !== dropFileSeqRef.current) return;
+        setLibraryItems((prev) => {
+          const next = [newItem, ...prev];
+          writeStudioGarmentsMeta(
+            userId,
+            next
+              .filter((it) => !it.id.startsWith('analysis-'))
+              .map((it) => ({
+                id: it.id,
+                category: it.category,
+                name: it.name,
+                createdAt: it.createdAt,
+              })),
+          );
+          return next;
+        });
+        const nextEquipped = { ...equippedRef.current, [slotKey]: newItem };
+        setEquipped(nextEquipped);
+        syncRightPanelToEquipped(nextEquipped);
       })();
     }
   }
 
   async function handleTempAvatarUpload(file: File | undefined) {
     if (!file) return;
+    invalidateInFlightInteractions();
     try {
       const processed = await processLocalAvatarImage(file, { mode: 'L3_FULL_LOCAL' });
+      if (destroyedRef.current) return;
       const url = await blobToDataUrl(processed.blob);
+      if (destroyedRef.current) return;
       userOverrodeAvatarRef.current = true;
       setAvatarDataUrl(url);
       setResultImageUrl(null);
+      setCurrentLocalKey(null);
+      currentResultGarmentIdRef.current = null;
       setShowOriginalAvatar(false);
     } catch {
       showDiagnosisError('试衣形象图片读取失败，请换一张 JPG/PNG/WebP 图片重试。', null);
@@ -415,6 +904,10 @@ export function StudioWorkbench({
       }
     }
 
+    const reqSeq = ++tryOnReqSeqRef.current;
+    const primaryAtRequest = getPrimaryEquippedItem(equipped);
+    const snapshotEquippedList = [...equippedList];
+
     setIsGenerating(true);
     try {
       const res = await fetch('/api/tryon', {
@@ -437,6 +930,14 @@ export function StudioWorkbench({
         freeTryOnCreditsRemaining?: number;
       };
 
+      if (typeof data.freeTryOnCreditsRemaining === 'number') {
+        updateDailyRemaining(data.freeTryOnCreditsRemaining);
+      }
+
+      if (destroyedRef.current || reqSeq !== tryOnReqSeqRef.current) {
+        return;
+      }
+
       if (!res.ok || !data.ok || !data.resultImageDataUrl) {
         showDiagnosisError(
           data.message ?? '试穿生成失败，请稍后重试。',
@@ -447,28 +948,66 @@ export function StudioWorkbench({
 
       setResultImageUrl(data.resultImageDataUrl);
       setShowOriginalAvatar(false);
-      if (typeof data.freeTryOnCreditsRemaining === 'number') {
-        updateDailyRemaining(data.freeTryOnCreditsRemaining);
-      }
+      currentResultGarmentIdRef.current = primaryAtRequest?.id ?? null;
 
-      // Persist result blob to IndexedDB locally
+      // Read latest analysis binding in case analyze finished for the same garment while try-on was in flight.
+      const latestCandidate = primaryAtRequest
+        ? garmentToAnalysisMapRef.current[primaryAtRequest.id] ??
+          (primaryAtRequest.id.startsWith('analysis-')
+            ? primaryAtRequest.id.slice('analysis-'.length)
+            : null)
+        : null;
+      const inferredAnalysisId =
+        latestCandidate && analysesRef.current.some((a) => a.id === latestCandidate)
+          ? latestCandidate
+          : null;
+
       try {
         const blob = await dataUrlToBlob(data.resultImageDataUrl);
+        if (destroyedRef.current || reqSeq !== tryOnReqSeqRef.current) return;
         const saved = await saveLocalTryOnResult(userId, {
           signature: `studio-${Date.now()}`,
           blob,
           providerLabel: defaultTryOnProvider,
           usedByok: Boolean(effectiveByokKey),
-          slotSummary: equippedList.map((e) => e.item.name).join(' · ').slice(0, 60),
+          slotSummary: snapshotEquippedList.map((e) => e.item.name).join(' · ').slice(0, 60),
         });
+        if (destroyedRef.current || reqSeq !== tryOnReqSeqRef.current) return;
         setCurrentLocalKey(saved.key);
+        setLocalTryOnRecords((prev) => [
+          { rec: saved, dataUrl: data.resultImageDataUrl! },
+          ...prev.filter((x) => x.rec.key !== saved.key),
+        ]);
+        if (inferredAnalysisId) {
+          setTryOnToAnalysisMap((prev) => {
+            const next = { ...prev, [saved.key]: inferredAnalysisId };
+            writeRecordMap(buildTryOnToAnalysisMapKey(userId), next);
+            return next;
+          });
+          setAnalysisTryOnMap((prev) => {
+            const next = { ...prev, [inferredAnalysisId]: saved.key };
+            writeAnalysisTryOnMap(userId, next);
+            return next;
+          });
+          pendingRecallAnalysisIdRef.current = null;
+          setSelectedAnalysisId(inferredAnalysisId);
+          setUnlinkedTryOnSelected(false);
+        } else {
+          // New garment has not been analyzed yet: clear stale right-hand report instead of showing another garment's text!
+          pendingRecallAnalysisIdRef.current = null;
+          setUnlinkedTryOnSelected(true);
+        }
       } catch {
         setCurrentLocalKey(null);
       }
     } catch {
-      showDiagnosisError('网络异常，试穿生成未完成，请稍后重试。', diagnoseTryOnError('UPSTREAM_NETWORK_ERROR', 502));
+      if (reqSeq === tryOnReqSeqRef.current) {
+        showDiagnosisError('网络异常，试穿生成未完成，请稍后重试。', diagnoseTryOnError('UPSTREAM_NETWORK_ERROR', 502));
+      }
     } finally {
-      setIsGenerating(false);
+      if (reqSeq === tryOnReqSeqRef.current) {
+        setIsGenerating(false);
+      }
     }
   }
 
@@ -488,13 +1027,13 @@ export function StudioWorkbench({
   }
 
   async function handleRunAnalyze() {
-    const targetGarment =
-      equipped.top ?? equipped.outerwear ?? equipped.bottom ?? equippedList[0]?.item;
+    const targetGarment = getPrimaryEquippedItem(equipped);
     if (!targetGarment) {
       showDiagnosisError('请先从左侧拖拽至少 1 件衣服到中间槽位框，再进行尺码与穿搭体检。', null);
       return;
     }
 
+    const reqSeq = ++analyzeReqSeqRef.current;
     setAnalyzing(true);
     try {
       const savedVlm = getUserByokKeys(userId).vlm;
@@ -516,6 +1055,8 @@ export function StudioWorkbench({
         message?: string;
         analysis?: SerializedGarmentAnalysis;
       };
+      if (destroyedRef.current || reqSeq !== analyzeReqSeqRef.current) return;
+
       if (!res.ok || !data.analysis) {
         showDiagnosisError(
           data.message ?? '识衣体检未成功，请稍后重试。',
@@ -524,39 +1065,97 @@ export function StudioWorkbench({
         return;
       }
 
-      setAnalyses((prev) => [data.analysis!, ...prev.filter((a) => a.id !== data.analysis!.id)]);
-      setSelectedAnalysisId(data.analysis.id);
+      const newAnalysisId = data.analysis.id;
+      setAnalyses((prev) => [data.analysis!, ...prev.filter((a) => a.id !== newAnalysisId)]);
+      pendingRecallAnalysisIdRef.current = null;
+      setSelectedAnalysisId(newAnalysisId);
+      setUnlinkedTryOnSelected(false);
       setSizeChartDataUrls([]);
+
+      // Always bind garmentId -> analysisId (clustering by garment).
+      setGarmentToAnalysisMap((prev) => {
+        const next = { ...prev, [targetGarment.id]: newAnalysisId };
+        writeRecordMap(buildGarmentToAnalysisMapKey(userId), next);
+        return next;
+      });
+      // Only bind currentLocalKey -> analysisId when the previewed try-on image actually belongs to targetGarment!
+      if (
+        currentLocalKey &&
+        !showOriginalAvatar &&
+        currentResultGarmentIdRef.current === targetGarment.id
+      ) {
+        setTryOnToAnalysisMap((prev) => {
+          const next = { ...prev, [currentLocalKey]: newAnalysisId };
+          writeRecordMap(buildTryOnToAnalysisMapKey(userId), next);
+          return next;
+        });
+        setAnalysisTryOnMap((prev) => {
+          const next = { ...prev, [newAnalysisId]: currentLocalKey };
+          writeAnalysisTryOnMap(userId, next);
+          return next;
+        });
+      }
     } catch {
-      showDiagnosisError('网络异常，识衣体检未完成。', diagnoseVlmError('UPSTREAM_NETWORK_ERROR', 502));
+      if (reqSeq === analyzeReqSeqRef.current) {
+        showDiagnosisError('网络异常，识衣体检未完成。', diagnoseVlmError('UPSTREAM_NETWORK_ERROR', 502));
+      }
     } finally {
-      setAnalyzing(false);
+      if (reqSeq === analyzeReqSeqRef.current) {
+        setAnalyzing(false);
+      }
     }
   }
 
   async function handleConfirmSaveLook() {
-    if (!resultImageUrl) return;
+    if (!resultImageUrl || destroyedRef.current) return;
     setSavingLook(true);
     try {
-      let localKey = currentLocalKey;
-      if (!localKey) {
-        const blob = await dataUrlToBlob(resultImageUrl);
-        const saved = await saveLocalTryOnResult(userId, {
-          signature: `studio-${Date.now()}`,
-          blob,
-          providerLabel: defaultTryOnProvider,
-          slotSummary: saveTitle.trim() || '试穿搭配',
-        });
-        localKey = saved.key;
-        setCurrentLocalKey(saved.key);
-      }
+      const primaryAtSave = getPrimaryEquippedItem(equipped);
+      const imageMatchesEquipped = Boolean(
+        primaryAtSave && currentResultGarmentIdRef.current === primaryAtSave.id,
+      );
 
+      let localKey = currentLocalKey;
       const slotsSummary: Record<string, { label: string; analysisId: string | null }> = {};
-      for (const { slot, item } of equippedList) {
-        const apiKey = mapStudioSlotToApiSlot(slot.key);
-        slotsSummary[apiKey] = {
-          label: item.name.slice(0, 60),
-          analysisId: activeAnalysis?.id ?? null,
+
+      if (imageMatchesEquipped) {
+        // Current previewed image belongs directly to the equipped slots.
+        if (!localKey) {
+          const blob = await dataUrlToBlob(resultImageUrl);
+          if (destroyedRef.current) return;
+          const saved = await saveLocalTryOnResult(userId, {
+            signature: `studio-${Date.now()}`,
+            blob,
+            providerLabel: defaultTryOnProvider,
+            slotSummary: saveTitle.trim() || '试穿搭配',
+          });
+          if (destroyedRef.current) return;
+          localKey = saved.key;
+          setCurrentLocalKey(saved.key);
+          setLocalTryOnRecords((prev) => [
+            { rec: saved, dataUrl: resultImageUrl },
+            ...prev.filter((x) => x.rec.key !== saved.key),
+          ]);
+        }
+        for (const { slot, item } of equippedList) {
+          const apiKey = mapStudioSlotToApiSlot(slot.key);
+          slotsSummary[apiKey] = {
+            label: item.name.slice(0, 60),
+            analysisId: resolveValidAnalysisIdForGarment(item),
+          };
+        }
+      } else {
+        // Viewing a historical try-on image that does not match the currently equipped slots:
+        // Never duplicate the blob or bind it to the wrong equipped garment!
+        if (!localKey) {
+          showDiagnosisError('当前展示图片与右侧槽位单品不匹配，请先点击「生成试穿效果」或点选下方历史试穿图后再保存。', null);
+          return;
+        }
+        const matchedRec = localTryOnRecords.find((x) => x.rec.key === localKey)?.rec;
+        const linkedAnalysisId = matchedRec ? findAnalysisIdForTryOnRecord(matchedRec) : null;
+        slotsSummary.top = {
+          label: (matchedRec?.slotSummary || saveTitle.trim() || '历史试穿搭配').slice(0, 60),
+          analysisId: linkedAnalysisId,
         };
       }
 
@@ -572,6 +1171,7 @@ export function StudioWorkbench({
           pkGroupName: saveGroup.trim() || null,
         }),
       });
+      if (destroyedRef.current) return;
       const data = (await res.json().catch(() => ({}))) as { ok?: boolean; message?: string };
       if (!res.ok || !data.ok) {
         showDiagnosisError(data.message ?? '保存到试衣库失败。', null);
@@ -592,7 +1192,7 @@ export function StudioWorkbench({
     <section
       tabIndex={-1}
       onPaste={handleGlobalPaste}
-      className="grid gap-4 rounded-3xl border border-zinc-200/90 bg-[#f6f3ee] p-3 outline-none sm:p-4 lg:grid-cols-12"
+      className="grid min-h-[760px] gap-4 rounded-3xl border border-zinc-200/90 bg-[#f6f3ee] p-4 outline-none sm:p-5 lg:min-h-[calc(100vh-125px)] lg:grid-cols-12"
     >
       {/* ==================== LEFT COLUMN: 单品库 ==================== */}
       <aside className="flex flex-col rounded-2xl border border-zinc-200 bg-white p-4 shadow-xs lg:col-span-3">
@@ -648,8 +1248,105 @@ export function StudioWorkbench({
         </p>
 
         {/* Draggable garment cards grid */}
-        <div className="mt-3 grid max-h-[520px] flex-1 grid-cols-2 gap-2.5 overflow-y-auto pr-0.5">
-          {filteredItems.length === 0 ? (
+        <div className="mt-3 grid max-h-[680px] flex-1 grid-cols-2 gap-2.5 overflow-y-auto pr-0.5">
+          {activeTab === 'daily' && initialWardrobeItems.length === 0 ? (
+            <div className="col-span-2 flex flex-col items-center justify-center rounded-xl border border-dashed border-zinc-200 bg-zinc-50 px-3 py-10 text-center text-[11px] text-zinc-400">
+              <span>尚未录入常穿衣橱</span>
+              <Link href="/profile" className="mt-1.5 font-semibold text-orange-700 underline">
+                去「身材与衣橱记忆」添加 →
+              </Link>
+            </div>
+          ) : activeTab === 'daily' ? (
+            initialWardrobeItems.map((wItem) => {
+              const imgUrl = wardrobeThumbs[wItem.id];
+              const slotCat = mapWardrobeCategoryToStudioSlot(wItem.category);
+              const cardObj: LibraryGarment | null = imgUrl
+                ? {
+                    id: `daily-${wItem.id}`,
+                    category: slotCat,
+                    name: wItem.name,
+                    imageDataUrl: imgUrl,
+                    createdAt: 0,
+                    isDailyWardrobe: true,
+                  }
+                : null;
+              return (
+                <div
+                  key={wItem.id}
+                  draggable={Boolean(cardObj)}
+                  onDragStart={(e) => {
+                    if (!cardObj) return;
+                    setDraggingGarmentId(cardObj.id);
+                    e.dataTransfer.setData('text/fitcheck-garment-id', cardObj.id);
+                  }}
+                  onDragEnd={() => {
+                    setDraggingGarmentId(null);
+                    setDragOverSlot(null);
+                  }}
+                  onClick={() => {
+                    if (cardObj) {
+                      const nextEquipped = { ...equipped, [cardObj.category]: cardObj };
+                      setEquipped(nextEquipped);
+                      syncRightPanelToEquipped(nextEquipped);
+                    }
+                  }}
+                  className={`group relative overflow-hidden rounded-xl border border-zinc-200 bg-white transition ${
+                    cardObj
+                      ? 'cursor-grab hover:border-orange-400 active:cursor-grabbing'
+                      : ''
+                  }`}
+                >
+                  {imgUrl ? (
+                    <div className="flex h-28 items-center justify-center bg-zinc-50 p-1">
+                      <img
+                        src={imgUrl}
+                        alt={wItem.name}
+                        draggable={false}
+                        className="max-h-full w-auto max-w-full object-contain"
+                      />
+                    </div>
+                  ) : (
+                    <label className="flex h-28 cursor-pointer flex-col items-center justify-center gap-1 bg-zinc-50 px-2 text-center text-[10px] text-zinc-500 hover:bg-amber-50/50">
+                      <span className="font-semibold text-orange-700">+ 上传图片</span>
+                      <span className="text-[9px] text-zinc-400">仅存本机浏览器</span>
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        className="sr-only"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          if (!file) return;
+                          void (async () => {
+                            try {
+                              const processed = await processLocalWardrobeThumbnail(file);
+                              const saved = await saveLocalGarmentThumb(
+                                userId,
+                                wItem.id,
+                                processed.blob,
+                              );
+                              const url = await blobToDataUrl(saved.blob);
+                              setWardrobeThumbs((prev) => ({ ...prev, [wItem.id]: url }));
+                            } catch {
+                              showDiagnosisError('上传日常单品图片失败，请换一张 JPG/PNG/WebP 图片重试。', null);
+                            }
+                          })();
+                        }}
+                      />
+                    </label>
+                  )}
+                  <div className="p-2">
+                    <div className="truncate text-[11px] font-semibold text-zinc-800">
+                      {wItem.name}
+                    </div>
+                    <div className="flex items-center justify-between text-[10px] text-zinc-400">
+                      <span>日常 · {wItem.color}</span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })
+          ) : filteredItems.length === 0 ? (
             <div className="col-span-2 flex flex-col items-center justify-center rounded-xl border border-dashed border-zinc-200 bg-zinc-50 px-3 py-10 text-center text-[11px] text-zinc-400">
               <span>当前分类暂无单品</span>
               <span className="mt-1">上传或 Ctrl+V 粘贴商品截图</span>
@@ -667,7 +1364,11 @@ export function StudioWorkbench({
                   setDraggingGarmentId(null);
                   setDragOverSlot(null);
                 }}
-                onClick={() => setEquipped((prev) => ({ ...prev, [item.category]: item }))}
+                onClick={() => {
+                  const nextEquipped = { ...equipped, [item.category]: item };
+                  setEquipped(nextEquipped);
+                  syncRightPanelToEquipped(nextEquipped);
+                }}
                 className="group relative cursor-grab overflow-hidden rounded-xl border border-zinc-200 bg-white transition hover:border-orange-400 active:cursor-grabbing"
               >
                 <button
@@ -675,14 +1376,41 @@ export function StudioWorkbench({
                   aria-label="删除单品"
                   onClick={(e) => {
                     e.stopPropagation();
-                    setLibraryItems((prev) => prev.filter((x) => x.id !== item.id));
-                    setEquipped((prev) => {
-                      const next = { ...prev };
-                      for (const key of Object.keys(next) as StudioSlotKey[]) {
-                        if (next[key]?.id === item.id) delete next[key];
-                      }
+                    if (item.id.startsWith('analysis-')) {
+                      void deleteLocalGarmentThumb(
+                        userId,
+                        `analysis:${item.id.slice('analysis-'.length)}`,
+                      ).catch(() => {});
+                    } else {
+                      void deleteLocalGarmentThumb(userId, `studio:${item.id}`).catch(() => {});
+                    }
+                    setLibraryItems((prev) => {
+                      const next = prev.filter((x) => x.id !== item.id);
+                      writeStudioGarmentsMeta(
+                        userId,
+                        next
+                          .filter((it) => !it.id.startsWith('analysis-'))
+                          .map((it) => ({
+                            id: it.id,
+                            category: it.category,
+                            name: it.name,
+                            createdAt: it.createdAt,
+                          })),
+                      );
                       return next;
                     });
+                    const nextEquipped = { ...equipped };
+                    let removedEquipped = false;
+                    for (const key of Object.keys(nextEquipped) as StudioSlotKey[]) {
+                      if (nextEquipped[key]?.id === item.id) {
+                        delete nextEquipped[key];
+                        removedEquipped = true;
+                      }
+                    }
+                    if (removedEquipped) {
+                      setEquipped(nextEquipped);
+                      syncRightPanelToEquipped(nextEquipped);
+                    }
                   }}
                   className="absolute right-1 top-1 z-10 hidden h-5 w-5 items-center justify-center rounded-full bg-zinc-900/70 text-[10px] text-white group-hover:flex"
                 >
@@ -730,12 +1458,12 @@ export function StudioWorkbench({
         {/* Main stage + Right vertical dropzone slots (Figure 3 / 4) */}
         <div className="flex flex-1 gap-3">
           {/* Preview Canvas */}
-          <div className="relative flex min-h-[460px] flex-1 items-center justify-center overflow-hidden rounded-2xl border border-zinc-200 bg-[#f2efea] p-2">
+          <div className="relative flex min-h-[620px] flex-1 items-center justify-center overflow-hidden rounded-2xl border border-zinc-200 bg-[#f2efea] p-3">
             {displayedStageUrl ? (
               <img
                 src={displayedStageUrl}
                 alt={resultImageUrl && !showOriginalAvatar ? '试穿成片效果' : '专属试衣形象'}
-                className="max-h-[500px] w-auto max-w-full rounded-xl object-contain"
+                className="max-h-[700px] w-auto max-w-full rounded-xl object-contain"
               />
             ) : (
               <div className="px-6 text-center text-xs text-zinc-500">
@@ -812,13 +1540,12 @@ export function StudioWorkbench({
                       <button
                         type="button"
                         aria-label={`移除${slot.label}`}
-                        onClick={() =>
-                          setEquipped((prev) => {
-                            const next = { ...prev };
-                            delete next[slot.key];
-                            return next;
-                          })
-                        }
+                        onClick={() => {
+                          const nextEquipped = { ...equipped };
+                          delete nextEquipped[slot.key];
+                          setEquipped(nextEquipped);
+                          syncRightPanelToEquipped(nextEquipped);
+                        }}
                         className="absolute -right-1.5 -top-1.5 z-10 flex h-4 w-4 items-center justify-center rounded-full bg-zinc-900 text-[9px] text-white"
                       >
                         ×
@@ -894,6 +1621,58 @@ export function StudioWorkbench({
             </button>
           ) : null}
         </div>
+
+        {/* Persisted local try-on thumbnail strip — every generated image stays right here for instant 1-click preview */}
+        {localTryOnRecords.length > 0 ? (
+          <div className="mt-3 border-t border-zinc-100 pt-2.5">
+            <div className="mb-1.5 flex items-center justify-between text-[11px]">
+              <span className="font-semibold text-zinc-700">
+                已保存的历史试穿图
+              </span>
+              <span className="text-zinc-400">共 {localTryOnRecords.length} 张 · 点击秒开</span>
+            </div>
+            <div className="flex gap-2 overflow-x-auto pb-1">
+              {localTryOnRecords.map(({ rec, dataUrl }) => {
+                const isActive = currentLocalKey === rec.key && !showOriginalAvatar;
+                return (
+                  <button
+                    key={rec.key}
+                    type="button"
+                    onClick={() => {
+                      invalidateInFlightInteractions();
+                      setResultImageUrl(dataUrl);
+                      setCurrentLocalKey(rec.key);
+                      setShowOriginalAvatar(false);
+                      currentResultGarmentIdRef.current = null;
+                      // Sync right-hand YOUR LOOK panel to the analysis linked with this clicked try-on image.
+                      const linkedId = findAnalysisIdForTryOnRecord(rec);
+                      if (linkedId) {
+                        pendingRecallAnalysisIdRef.current = null;
+                        setUnlinkedTryOnSelected(false);
+                        setSelectedAnalysisId(linkedId);
+                      } else {
+                        pendingRecallAnalysisIdRef.current = null;
+                        setUnlinkedTryOnSelected(true);
+                      }
+                    }}
+                    title={rec.slotSummary || '历史试穿图'}
+                    className={`group relative h-20 w-16 shrink-0 overflow-hidden rounded-lg border-2 bg-zinc-50 transition ${
+                      isActive
+                        ? 'border-zinc-900 ring-2 ring-amber-200'
+                        : 'border-zinc-200 hover:border-orange-400'
+                    }`}
+                  >
+                    <img
+                      src={dataUrl}
+                      alt={rec.slotSummary || '历史试穿图'}
+                      className="h-full w-full object-contain"
+                    />
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
       </div>
 
       {/* ==================== RIGHT COLUMN: YOUR LOOK 穿搭建议（Figure 5） ==================== */}
@@ -901,9 +1680,6 @@ export function StudioWorkbench({
         <div className="flex items-center justify-between border-b border-zinc-100 pb-3">
           <div>
             <h2 className="text-sm font-bold tracking-wide text-zinc-900">YOUR LOOK · 穿搭建议</h2>
-            <p className="text-[11px] text-zinc-400">
-              识衣通道：{activeVlmProvider}（¥0 免费不扣试穿次数）
-            </p>
           </div>
           <span className="rounded-full bg-zinc-100 px-2.5 py-0.5 text-[11px] font-bold text-zinc-700">
             完整度 {completenessPct}%
@@ -937,28 +1713,59 @@ export function StudioWorkbench({
             onClick={() => void handleRunAnalyze()}
             className="mt-2.5 w-full rounded-lg bg-zinc-900 py-1.5 text-[11px] font-semibold text-white transition hover:bg-zinc-800 disabled:opacity-40"
           >
-            {analyzing ? '正在分析尺码与雷区...' : '免费识衣体检（生成右侧建议）'}
+            {analyzing ? '正在分析尺码与雷区...' : '免费识衣体检'}
           </button>
         </div>
 
         {/* Structured Fit Report Cards (Figure 5) */}
         {activeAnalysis ? (
-          <div className="max-h-[480px] flex-1 space-y-2.5 overflow-y-auto pr-0.5 text-xs">
-            {/* Switch between historical analyses */}
+          <div className="max-h-[640px] flex-1 space-y-2.5 overflow-y-auto pr-0.5 text-xs">
+            {/* Switch between historical analyses (auto-loads matching try-on image into center stage) */}
             {analyses.length > 1 ? (
               <select
                 value={activeAnalysis.id}
-                onChange={(e) => setSelectedAnalysisId(e.target.value)}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  invalidateInFlightInteractions();
+                  pendingRecallAnalysisIdRef.current = null;
+                  setUnlinkedTryOnSelected(false);
+                  setSelectedAnalysisId(nextId);
+                  const hit = findTryOnRecordForAnalysis(nextId);
+                  if (hit) {
+                    setResultImageUrl(hit.dataUrl);
+                    setCurrentLocalKey(hit.rec.key);
+                    setShowOriginalAvatar(false);
+                    currentResultGarmentIdRef.current = null;
+                  } else {
+                    setResultImageUrl(null);
+                    setCurrentLocalKey(null);
+                    setShowOriginalAvatar(false);
+                    currentResultGarmentIdRef.current = null;
+                  }
+                }}
                 className="w-full rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 text-[11px] text-zinc-700"
               >
-                {analyses.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.title || a.parsedSpecs?.garmentName || '未命名商品'}
-                  </option>
-                ))}
+                {analyses.map((a) => {
+                  const hasTryOn = Boolean(findTryOnRecordForAnalysis(a.id));
+                  return (
+                    <option key={a.id} value={a.id}>
+                      {a.title || a.parsedSpecs?.garmentName || '未命名商品'}
+                      {hasTryOn ? '（✓ 有试穿图）' : ''}
+                    </option>
+                  );
+                })}
               </select>
             ) : null}
 
+            {unlinkedTryOnSelected ? (
+              <div className="rounded-xl border border-dashed border-amber-300 bg-amber-50/50 p-4 text-center text-xs text-amber-900">
+                <div className="font-semibold">当前单品/试穿图暂未关联穿搭体检记录</div>
+                <p className="mt-1 text-[11px] text-amber-800">
+                  为避免误展示其他衣服的穿搭建议，已清空旧报告。点击上方「免费识衣体检」即可为当前单品生成专属报告，或在下拉框手动切换历史记录。
+                </p>
+              </div>
+            ) : (
+              <>
             <div className="grid grid-cols-2 gap-2">
               <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3">
                 <div className="text-[10px] font-semibold text-emerald-800">确定性尺码推荐</div>
@@ -1057,6 +1864,8 @@ export function StudioWorkbench({
                 ) : null}
               </div>
             ) : null}
+              </>
+            )}
           </div>
         ) : (
           <div className="flex flex-1 flex-col items-center justify-center rounded-xl border border-dashed border-zinc-200 bg-zinc-50 p-6 text-center text-xs text-zinc-400">
