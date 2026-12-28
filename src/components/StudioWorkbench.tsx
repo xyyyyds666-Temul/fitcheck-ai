@@ -15,6 +15,7 @@ import {
   type AccountLifecycleMessage,
   type LocalResultRecord,
   deleteLocalGarmentThumb,
+  deleteLocalTryOnResult,
   listLocalGarmentThumbs,
   listLocalTryOnResults,
   reconcileLocalAvatarWithPrivacyMode,
@@ -229,6 +230,8 @@ export function StudioWorkbench({
   const [localTryOnRecords, setLocalTryOnRecords] = useState<
     Array<{ rec: LocalResultRecord; dataUrl: string }>
   >([]);
+  const [looks, setLooks] = useState<SerializedTryOnLook[]>(initialLooks);
+  const [deletingTryOnKey, setDeletingTryOnKey] = useState<string | null>(null);
   const [analysisTryOnMap, setAnalysisTryOnMap] = useState<Record<string, string>>({});
   const [tryOnToAnalysisMap, setTryOnToAnalysisMap] = useState<Record<string, string>>({});
   const [garmentToAnalysisMap, setGarmentToAnalysisMap] = useState<Record<string, string>>({});
@@ -424,6 +427,8 @@ export function StudioWorkbench({
             setLibraryItems([]);
             setWardrobeThumbs({});
             setLocalTryOnRecords([]);
+            setLooks([]);
+            setDeletingTryOnKey(null);
             setEquipped({});
             setAnalyses([]);
             setSelectedAnalysisId(null);
@@ -501,7 +506,7 @@ export function StudioWorkbench({
     const byKey = new Map(localTryOnRecords.map((x) => [x.rec.key, x]));
 
     // 1. Match saved PK look linked to this analysisId
-    const matchedLook = initialLooks.find(
+    const matchedLook = looks.find(
       (l) => l.linkedAnalyses.some((la) => la.id === analysisId) && byKey.has(l.localImageKey),
     );
     if (matchedLook) return byKey.get(matchedLook.localImageKey)!;
@@ -535,7 +540,7 @@ export function StudioWorkbench({
     }
 
     // 2. Reverse lookup in saved PK looks (`TryOnLook.localImageKey`)
-    const matchedLook = initialLooks.find(
+    const matchedLook = looks.find(
       (l) => l.localImageKey === rec.key && l.linkedAnalyses.length > 0,
     );
     if (matchedLook) {
@@ -1172,10 +1177,18 @@ export function StudioWorkbench({
         }),
       });
       if (destroyedRef.current) return;
-      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; message?: string };
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        message?: string;
+        look?: SerializedTryOnLook;
+      };
       if (!res.ok || !data.ok) {
         showDiagnosisError(data.message ?? '保存到试衣库失败。', null);
         return;
+      }
+      if (data.look) {
+        const savedLook = data.look;
+        setLooks((prev) => [savedLook, ...prev.filter((l) => l.id !== savedLook.id)]);
       }
       setShowSaveModal(false);
       setSavePrice('');
@@ -1185,6 +1198,79 @@ export function StudioWorkbench({
       showDiagnosisError('保存失败，请检查存储权限或网络。', null);
     } finally {
       setSavingLook(false);
+    }
+  }
+
+  async function handleDeleteHistoryTryOn(rec: LocalResultRecord) {
+    if (destroyedRef.current || deletingTryOnKey) return;
+    setDeletingTryOnKey(rec.key);
+    try {
+      // 1. Remove any matching saved PK looks on the server first.
+      const matchingLooks = looks.filter((l) => l.localImageKey === rec.key);
+      const deletedLookIds: string[] = [];
+      for (const look of matchingLooks) {
+        const res = await fetch(`/api/looks/${encodeURIComponent(look.id)}`, {
+          method: 'DELETE',
+        });
+        if (destroyedRef.current) return;
+        if (!res.ok && res.status !== 404) {
+          const errData = (await res.json().catch(() => ({}))) as { message?: string };
+          showDiagnosisError(errData.message ?? '删除对应试穿记录失败，请稍后重试。', null);
+          return;
+        }
+        deletedLookIds.push(look.id);
+      }
+
+      // 2. Delete the local try-on image blob from IndexedDB.
+      await deleteLocalTryOnResult(userId, rec.key);
+      if (destroyedRef.current) return;
+
+      // 3. Remove from UI lists and clear stale analysis mappings.
+      if (deletedLookIds.length > 0) {
+        const idSet = new Set(deletedLookIds);
+        setLooks((prev) => prev.filter((l) => !idSet.has(l.id)));
+      }
+      setLocalTryOnRecords((prev) => prev.filter((x) => x.rec.key !== rec.key));
+
+      setTryOnToAnalysisMap((prev) => {
+        if (!(rec.key in prev)) return prev;
+        const next = { ...prev };
+        delete next[rec.key];
+        writeRecordMap(buildTryOnToAnalysisMapKey(userId), next);
+        return next;
+      });
+      setAnalysisTryOnMap((prev) => {
+        let changed = false;
+        const next: Record<string, string> = {};
+        for (const [analysisId, mappedKey] of Object.entries(prev)) {
+          if (mappedKey === rec.key) {
+            changed = true;
+          } else {
+            next[analysisId] = mappedKey;
+          }
+        }
+        if (changed) writeAnalysisTryOnMap(userId, next);
+        return changed ? next : prev;
+      });
+
+      // 4. If the deleted image was currently displayed on stage, clear it cleanly.
+      if (currentLocalKey === rec.key) {
+        invalidateInFlightInteractions();
+        pendingRecallAnalysisIdRef.current = null;
+        currentResultGarmentIdRef.current = null;
+        setResultImageUrl(null);
+        setCurrentLocalKey(null);
+        setShowOriginalAvatar(false);
+        setUnlinkedTryOnSelected(true);
+      }
+    } catch {
+      if (!destroyedRef.current) {
+        showDiagnosisError('删除试穿图失败，请检查网络或浏览器存储权限。', null);
+      }
+    } finally {
+      if (!destroyedRef.current) {
+        setDeletingTryOnKey(null);
+      }
     }
   }
 
@@ -1631,43 +1717,61 @@ export function StudioWorkbench({
               </span>
               <span className="text-zinc-400">共 {localTryOnRecords.length} 张 · 点击秒开</span>
             </div>
-            <div className="flex gap-2 overflow-x-auto pb-1">
+            <div className="flex gap-2 overflow-x-auto pb-1 pt-1">
               {localTryOnRecords.map(({ rec, dataUrl }) => {
                 const isActive = currentLocalKey === rec.key && !showOriginalAvatar;
+                const isDeletingThis = deletingTryOnKey === rec.key;
                 return (
-                  <button
+                  <div
                     key={rec.key}
-                    type="button"
-                    onClick={() => {
-                      invalidateInFlightInteractions();
-                      setResultImageUrl(dataUrl);
-                      setCurrentLocalKey(rec.key);
-                      setShowOriginalAvatar(false);
-                      currentResultGarmentIdRef.current = null;
-                      // Sync right-hand YOUR LOOK panel to the analysis linked with this clicked try-on image.
-                      const linkedId = findAnalysisIdForTryOnRecord(rec);
-                      if (linkedId) {
-                        pendingRecallAnalysisIdRef.current = null;
-                        setUnlinkedTryOnSelected(false);
-                        setSelectedAnalysisId(linkedId);
-                      } else {
-                        pendingRecallAnalysisIdRef.current = null;
-                        setUnlinkedTryOnSelected(true);
-                      }
-                    }}
-                    title={rec.slotSummary || '历史试穿图'}
-                    className={`group relative h-20 w-16 shrink-0 overflow-hidden rounded-lg border-2 bg-zinc-50 transition ${
+                    className={`group relative h-20 w-16 shrink-0 rounded-lg border-2 bg-zinc-50 transition ${
                       isActive
                         ? 'border-zinc-900 ring-2 ring-amber-200'
                         : 'border-zinc-200 hover:border-orange-400'
                     }`}
                   >
-                    <img
-                      src={dataUrl}
-                      alt={rec.slotSummary || '历史试穿图'}
-                      className="h-full w-full object-contain"
-                    />
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        invalidateInFlightInteractions();
+                        setResultImageUrl(dataUrl);
+                        setCurrentLocalKey(rec.key);
+                        setShowOriginalAvatar(false);
+                        currentResultGarmentIdRef.current = null;
+                        // Sync right-hand YOUR LOOK panel to the analysis linked with this clicked try-on image.
+                        const linkedId = findAnalysisIdForTryOnRecord(rec);
+                        if (linkedId) {
+                          pendingRecallAnalysisIdRef.current = null;
+                          setUnlinkedTryOnSelected(false);
+                          setSelectedAnalysisId(linkedId);
+                        } else {
+                          pendingRecallAnalysisIdRef.current = null;
+                          setUnlinkedTryOnSelected(true);
+                        }
+                      }}
+                      title={rec.slotSummary || '历史试穿图'}
+                      className="h-full w-full overflow-hidden rounded-[6px]"
+                    >
+                      <img
+                        src={dataUrl}
+                        alt={rec.slotSummary || '历史试穿图'}
+                        className="h-full w-full object-contain"
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="删除试穿图及对应数据"
+                      title="删除试穿图及对应数据"
+                      disabled={Boolean(deletingTryOnKey)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleDeleteHistoryTryOn(rec);
+                      }}
+                      className="absolute right-0.5 top-0.5 z-10 flex h-4 w-4 items-center justify-center rounded-full bg-zinc-900/80 text-[10px] leading-none text-white shadow-xs transition hover:bg-red-600 disabled:opacity-50"
+                    >
+                      {isDeletingThis ? '…' : '×'}
+                    </button>
+                  </div>
                 );
               })}
             </div>
@@ -1720,48 +1824,11 @@ export function StudioWorkbench({
         {/* Structured Fit Report Cards (Figure 5) */}
         {activeAnalysis ? (
           <div className="max-h-[640px] flex-1 space-y-2.5 overflow-y-auto pr-0.5 text-xs">
-            {/* Switch between historical analyses (auto-loads matching try-on image into center stage) */}
-            {analyses.length > 1 ? (
-              <select
-                value={activeAnalysis.id}
-                onChange={(e) => {
-                  const nextId = e.target.value;
-                  invalidateInFlightInteractions();
-                  pendingRecallAnalysisIdRef.current = null;
-                  setUnlinkedTryOnSelected(false);
-                  setSelectedAnalysisId(nextId);
-                  const hit = findTryOnRecordForAnalysis(nextId);
-                  if (hit) {
-                    setResultImageUrl(hit.dataUrl);
-                    setCurrentLocalKey(hit.rec.key);
-                    setShowOriginalAvatar(false);
-                    currentResultGarmentIdRef.current = null;
-                  } else {
-                    setResultImageUrl(null);
-                    setCurrentLocalKey(null);
-                    setShowOriginalAvatar(false);
-                    currentResultGarmentIdRef.current = null;
-                  }
-                }}
-                className="w-full rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 text-[11px] text-zinc-700"
-              >
-                {analyses.map((a) => {
-                  const hasTryOn = Boolean(findTryOnRecordForAnalysis(a.id));
-                  return (
-                    <option key={a.id} value={a.id}>
-                      {a.title || a.parsedSpecs?.garmentName || '未命名商品'}
-                      {hasTryOn ? '（✓ 有试穿图）' : ''}
-                    </option>
-                  );
-                })}
-              </select>
-            ) : null}
-
             {unlinkedTryOnSelected ? (
               <div className="rounded-xl border border-dashed border-amber-300 bg-amber-50/50 p-4 text-center text-xs text-amber-900">
                 <div className="font-semibold">当前单品/试穿图暂未关联穿搭体检记录</div>
                 <p className="mt-1 text-[11px] text-amber-800">
-                  为避免误展示其他衣服的穿搭建议，已清空旧报告。点击上方「免费识衣体检」即可为当前单品生成专属报告，或在下拉框手动切换历史记录。
+                  为避免误展示其他衣服的穿搭建议，已清空旧报告。点击上方「免费识衣体检」即可为当前单品生成专属报告。
                 </p>
               </div>
             ) : (
