@@ -1,5 +1,5 @@
 export type VlmByokProvider = 'dashscope' | 'zhipu';
-export type TryOnByokProvider = 'volcengine' | 'dashscope';
+export type TryOnByokProvider = 'volcengine';
 
 export interface StoredByokEntry<P extends string> {
   provider: P;
@@ -80,14 +80,11 @@ export function getUserByokKeys(
     }
 
     let tryon: StoredByokEntry<TryOnByokProvider> | null = null;
-    if (
-      parsed?.tryon &&
-      (parsed.tryon.provider === 'volcengine' || parsed.tryon.provider === 'dashscope')
-    ) {
+    if (parsed?.tryon && parsed.tryon.provider === 'volcengine') {
       const apiKey = sanitizeKeyString(parsed.tryon.apiKey);
       if (apiKey) {
         tryon = {
-          provider: parsed.tryon.provider,
+          provider: 'volcengine',
           apiKey,
           updatedAt:
             typeof parsed.tryon.updatedAt === 'string'
@@ -131,12 +128,15 @@ export function saveUserByokKey(
       vlm: { provider, apiKey, updatedAt: now },
     };
   } else {
-    if (provider !== 'volcengine' && provider !== 'dashscope') {
-      return { ok: false, message: '试穿通道仅支持火山方舟或阿里云百炼试穿（aitryon-plus）' };
+    if (provider !== 'volcengine') {
+      return {
+        ok: false,
+        message: '试穿生图通道仅支持火山方舟（doubao-seedream-5-0-pro-260628），阿里云百炼仅用于识衣 OCR',
+      };
     }
     next = {
       ...current,
-      tryon: { provider, apiKey, updatedAt: now },
+      tryon: { provider: 'volcengine', apiKey, updatedAt: now },
     };
   }
 
@@ -234,8 +234,8 @@ export const API_ERROR_DIAGNOSIS_LIST: readonly ErrorDiagnosisItem[] = [
   {
     code: '503 / MISSING_TRYON_API_KEY',
     title: '试穿 Key 放错位置或未配置',
-    reason: '试穿接口只读取 TRYON_VOLCENGINE_API_KEY / TRYON_DASHSCOPE_API_KEY，严禁复用识衣 Key。',
-    fix: '确认在「试穿生图 Key」单独填写对应 Key，不要填到「识衣 Key」里。',
+    reason: '试穿接口仅使用火山方舟 TRYON_VOLCENGINE_API_KEY，严禁复用识衣 Key。',
+    fix: '确认在「个人 API 密钥」第 2 栏填写火山方舟试穿 Key，不要填到第 1 栏识衣 Key 里。',
   },
   {
     code: '400 / 403 / 500 / 502 / 504 参数或上游异常',

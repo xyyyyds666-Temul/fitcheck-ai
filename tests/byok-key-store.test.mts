@@ -81,6 +81,19 @@ test('saveUserByokKey rejects malformed keys and mismatched provider channels', 
     saveUserByokKey('u1', 'tryon', 'zhipu' as never, 'zhipu-valid-key-1234', storage).ok,
     false,
   );
+  // Alibaba Cloud DashScope aitryon-plus is removed from selectable try-on BYOK options.
+  assert.equal(
+    saveUserByokKey('u1', 'tryon', 'dashscope' as never, 'sk-valid-key-123456', storage).ok,
+    false,
+  );
+  // Legacy dashscope try-on entries in localStorage are ignored on read.
+  storage.setItem(
+    buildUserByokStorageKey('legacy'),
+    JSON.stringify({
+      tryon: { provider: 'dashscope', apiKey: 'sk-legacy-12345678', updatedAt: '2026-12-28T00:00:00Z' },
+    }),
+  );
+  assert.equal(getUserByokKeys('legacy', storage).tryon, null);
 });
 
 test('diagnoseTryOnError maps key failure codes and HTTP statuses distinctly', () => {

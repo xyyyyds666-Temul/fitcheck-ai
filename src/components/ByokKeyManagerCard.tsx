@@ -2,7 +2,6 @@
 
 import { useEffect, useState } from 'react';
 import {
-  type TryOnByokProvider,
   type UserByokKeys,
   type VlmByokProvider,
   deleteUserByokKey,
@@ -24,7 +23,6 @@ export function ByokKeyManagerCard({ userId }: ByokKeyManagerCardProps) {
   const [vlmDraft, setVlmDraft] = useState('');
   const [vlmNotice, setVlmNotice] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
 
-  const [tryOnProvider, setTryOnProvider] = useState<TryOnByokProvider>('volcengine');
   const [tryOnDraft, setTryOnDraft] = useState('');
   const [tryOnNotice, setTryOnNotice] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
 
@@ -32,7 +30,6 @@ export function ByokKeyManagerCard({ userId }: ByokKeyManagerCardProps) {
     const loaded = getUserByokKeys(userId);
     setStoredKeys(loaded);
     if (loaded.vlm) setVlmProvider(loaded.vlm.provider);
-    if (loaded.tryon) setTryOnProvider(loaded.tryon.provider);
     setHydrated(true);
 
     let channel: BroadcastChannel | null = null;
@@ -81,7 +78,7 @@ export function ByokKeyManagerCard({ userId }: ByokKeyManagerCardProps) {
 
   function handleSaveTryOn() {
     setTryOnNotice(null);
-    const res = saveUserByokKey(userId, 'tryon', tryOnProvider, tryOnDraft);
+    const res = saveUserByokKey(userId, 'tryon', 'volcengine', tryOnDraft);
     if (!res.ok) {
       setTryOnNotice({ tone: 'err', text: res.message });
       return;
@@ -141,11 +138,9 @@ export function ByokKeyManagerCard({ userId }: ByokKeyManagerCardProps) {
         <div className="space-y-1">
           <div className="font-bold text-amber-950">试穿生图 / 叠穿通道（图片合成）</div>
           <p className="text-amber-900">
-            推荐 <strong>火山方舟 doubao-seedream-5-0-pro-260628</strong>（
+            统一使用 <strong>火山方舟 doubao-seedream-5-0-pro-260628</strong>（支持叠穿/配饰，服务端环境变量{' '}
             <code className="rounded bg-white/80 px-1 py-0.5 text-[11px]">TRYON_VOLCENGINE_API_KEY</code>
-            ）；备选阿里云百炼 aitryon-plus（
-            <code className="rounded bg-white/80 px-1 py-0.5 text-[11px]">TRYON_DASHSCOPE_API_KEY</code>
-            ，不支持双上装/配饰）。
+            ）。普通用户直接填入本页第 2 栏即可（仅存本机浏览器）。
           </p>
         </div>
       </div>
@@ -260,9 +255,7 @@ export function ByokKeyManagerCard({ userId }: ByokKeyManagerCardProps) {
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-white px-3 py-2 text-xs">
               <div className="min-w-0">
                 <div className="font-semibold text-zinc-800">
-                  {storedKeys.tryon.provider === 'volcengine'
-                    ? '火山方舟（doubao-seedream-5-0-pro-260628）'
-                    : '阿里云百炼（aitryon-plus 备选）'}
+                  火山方舟（doubao-seedream-5-0-pro-260628）
                 </div>
                 <div className="font-mono text-[11px] text-zinc-500">
                   {maskApiKey(storedKeys.tryon.apiKey)}
@@ -278,21 +271,12 @@ export function ByokKeyManagerCard({ userId }: ByokKeyManagerCardProps) {
             </div>
           ) : null}
 
-          <label className="block space-y-1 text-xs">
-            <span className="font-medium text-zinc-700">选择试穿模型通道</span>
-            <select
-              value={tryOnProvider}
-              onChange={(e) => setTryOnProvider(e.target.value as TryOnByokProvider)}
-              className="w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-2 text-xs text-zinc-900"
-            >
-              <option value="volcengine">
-                火山方舟 doubao-seedream-5-0-pro-260628（推荐 · 支持叠穿/配饰）
-              </option>
-              <option value="dashscope">
-                阿里云百炼 aitryon-plus（备选 · 不支持双上装/配饰）
-              </option>
-            </select>
-          </label>
+          <div className="space-y-1 text-xs">
+            <span className="font-medium text-zinc-700">试穿模型通道</span>
+            <div className="rounded-lg border border-orange-200 bg-white px-3 py-2 text-xs font-medium text-zinc-800">
+              火山方舟 doubao-seedream-5-0-pro-260628（支持叠穿 / 配饰）
+            </div>
+          </div>
 
           <label className="block space-y-1 text-xs">
             <span className="font-medium text-zinc-700">粘贴新试穿 API Key</span>
@@ -388,7 +372,7 @@ export function ByokKeyManagerCard({ userId }: ByokKeyManagerCardProps) {
         <div className="rounded-2xl border border-zinc-200 bg-zinc-50/70 p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="font-bold text-zinc-900">
-              路线 B（识衣 OCR 推荐 / 试穿备选）：阿里云百炼（DashScope）
+              路线 B（仅限识衣 / 尺码表 OCR）：阿里云百炼（qwen-vl-plus）
             </span>
             <a
               href="https://bailian.console.aliyun.com/"
@@ -411,10 +395,9 @@ export function ByokKeyManagerCard({ userId }: ByokKeyManagerCardProps) {
               </p>
             </div>
             <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-2.5">
-              <div className="font-bold text-amber-950">③ 若用于试穿（备选）</div>
+              <div className="font-bold text-amber-950">③ 仅用于识衣识别</div>
               <p className="mt-1 text-amber-900">
-                需单独填到<strong>第 2 栏</strong>（TRYON_DASHSCOPE_API_KEY），且
-                <strong>不支持双上装/配饰</strong>叠加。
+                阿里云百炼 Key <strong>不要填到试穿栏</strong>；试穿生图统一使用上方路线 A 的火山方舟。
               </p>
             </div>
             <div className="rounded-xl border border-zinc-200 bg-white p-2.5">

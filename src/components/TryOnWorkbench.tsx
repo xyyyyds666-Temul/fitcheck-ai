@@ -497,9 +497,9 @@ export function TryOnWorkbench({
     }
   }
 
-  // BYOK dual-choice modal (only opened when daily free quota is exhausted)
+  // BYOK modal (only opened when daily free quota is exhausted and no local key is saved)
   const [showQuotaModal, setShowQuotaModal] = useState(false);
-  const [byokProvider, setByokProvider] = useState<LiveTryOnProviderKind>('volcengine');
+  const byokProvider: LiveTryOnProviderKind = 'volcengine';
   const [byokApiKey, setByokApiKey] = useState('');
 
   const activeSlotEntries = TRYON_SLOT_KEYS.map((slot) => ({
@@ -780,11 +780,7 @@ export function TryOnWorkbench({
           effectiveByokKey = savedTryOn.apiKey;
           effectiveByokProvider = savedTryOn.provider;
           setByokAutoNotice(
-            `今日免费 ${dailyFreeLimit} 次已用完，正在自动使用你本机保存的个人 ${
-              savedTryOn.provider === 'volcengine'
-                ? '火山方舟（doubao-seedream-5-0-pro-260628）'
-                : '阿里云百炼（aitryon-plus）'
-            } API 计费。`,
+            `今日免费 ${dailyFreeLimit} 次已用完，正在自动使用你本机保存的个人火山方舟（doubao-seedream-5-0-pro-260628）API 计费。`,
           );
         } else {
           setShowQuotaModal(true);
@@ -840,11 +836,7 @@ export function TryOnWorkbench({
           if (savedTryOn) {
             setIsGenerating(false);
             setByokAutoNotice(
-              `今日免费 ${dailyFreeLimit} 次已用完，正在自动切换使用你本机保存的个人 ${
-                savedTryOn.provider === 'volcengine'
-                  ? '火山方舟（doubao-seedream-5-0-pro-260628）'
-                  : '阿里云百炼（aitryon-plus）'
-              } API 计费。`,
+              `今日免费 ${dailyFreeLimit} 次已用完，正在自动切换使用你本机保存的个人火山方舟（doubao-seedream-5-0-pro-260628）API 计费。`,
             );
             void submitTryOnRequest({
               byokApiKey: savedTryOn.apiKey,
@@ -1623,22 +1615,8 @@ export function TryOnWorkbench({
 
             {/* Option 1: BYOK */}
             <div className="space-y-3 rounded-xl border border-zinc-200 bg-zinc-50 p-4">
-              <div className="text-xs font-bold text-zinc-900">填入对应试穿模型的个人 API Key（继续 AI 试穿）</div>
-              <div className="flex gap-2">
-                {(['volcengine', 'dashscope'] as const).map((p) => (
-                  <button
-                    key={p}
-                    type="button"
-                    onClick={() => setByokProvider(p)}
-                    className={`flex-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
-                      byokProvider === p
-                        ? 'border-zinc-900 bg-zinc-900 text-white'
-                        : 'border-zinc-200 bg-white text-zinc-700'
-                    }`}
-                  >
-                    {TRYON_PROVIDER_KEY_GUIDES[p].name}
-                  </button>
-                ))}
+              <div className="text-xs font-bold text-zinc-900">
+                填入火山方舟试穿 API Key（doubao-seedream-5-0-pro-260628）
               </div>
               <div className="rounded-lg bg-white p-2.5 text-[11px] leading-relaxed text-zinc-600">
                 <div>
