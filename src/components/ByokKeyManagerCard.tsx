@@ -19,7 +19,7 @@ export function ByokKeyManagerCard({ userId }: ByokKeyManagerCardProps) {
   const [storedKeys, setStoredKeys] = useState<UserByokKeys>({ vlm: null, tryon: null });
   const [hydrated, setHydrated] = useState(false);
 
-  const [vlmProvider, setVlmProvider] = useState<VlmByokProvider>('dashscope');
+  const [vlmProvider, setVlmProvider] = useState<VlmByokProvider>('zhipu');
   const [vlmDraft, setVlmDraft] = useState('');
   const [vlmNotice, setVlmNotice] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
 
@@ -128,11 +128,8 @@ export function ByokKeyManagerCard({ userId }: ByokKeyManagerCardProps) {
         <div className="space-y-1">
           <div className="font-bold text-amber-950">识衣 / 尺码表 OCR 通道（文字与结构识别）</div>
           <p className="text-amber-900">
-            推荐 <strong>阿里云百炼 qwen-vl-plus</strong>（服务端环境变量{' '}
-            <code className="rounded bg-white/80 px-1 py-0.5 text-[11px]">DASHSCOPE_API_KEY</code>
-            ），或免费备选智谱 glm-4v-flash（
-            <code className="rounded bg-white/80 px-1 py-0.5 text-[11px]">ZHIPU_API_KEY</code>
-            ）。普通用户直接填入本页第 1 栏即可（仅存本机浏览器）。
+            若服务端启用智谱则默认使用 <strong>免费 glm-4v-flash</strong>（¥0 不扣试穿额度，测试与 CI 默认 mock）；
+            如需更高精度尺码表 OCR，可在此填入个人 <strong>阿里云百炼 qwen-vl-plus</strong> Key（个人计费，仅存本机浏览器）。
           </p>
         </div>
         <div className="space-y-1">
@@ -194,8 +191,8 @@ export function ByokKeyManagerCard({ userId }: ByokKeyManagerCardProps) {
               onChange={(e) => setVlmProvider(e.target.value as VlmByokProvider)}
               className="w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-2 text-xs text-zinc-900"
             >
-              <option value="dashscope">阿里云百炼 qwen-vl-plus（推荐 · 识衣 OCR）</option>
-              <option value="zhipu">智谱 GLM-4V-Flash（免费备选）</option>
+              <option value="zhipu">智谱 GLM-4V-Flash（默认推荐 · 免费）</option>
+              <option value="dashscope">阿里云百炼 qwen-vl-plus（个人计费 · 高精度 OCR）</option>
             </select>
           </label>
 

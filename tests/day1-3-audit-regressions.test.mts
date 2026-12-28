@@ -571,6 +571,69 @@ test('[Audit 06] Cache hit checks provider, model, and parserVersion without per
   );
   assert.equal(rowDump.includes('sk-zhipu-private'), false);
   assert.equal(rowDump.includes('sk-dash-private'), false);
+
+  // 4. Changing DASHSCOPE_VLM_MODEL on the SAME provider & image must invalidate cache
+  const prevDashModel = process.env.DASHSCOPE_VLM_MODEL;
+  const altDashModel =
+    r2.analysis.parsedSpecs.analyzerMeta.model === 'qwen-vl-max'
+      ? 'qwen-vl-plus-alt'
+      : 'qwen-vl-max';
+  const requestedModels: string[] = [];
+  const modelCapturingFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (typeof init?.body === 'string') {
+      try {
+        const parsedBody = JSON.parse(init.body) as { model?: string };
+        if (typeof parsedBody.model === 'string') requestedModels.push(parsedBody.model);
+      } catch {
+        // Ignore non-JSON body.
+      }
+    }
+    return routingFetch(input, init);
+  }) as unknown as typeof fetch;
+
+  process.env.DASHSCOPE_VLM_MODEL = altDashModel;
+  try {
+    const r3 = await analyzeGarmentForUser(
+      user.id,
+      {
+        garmentImageDataUrl: garment,
+        byokApiKey: 'sk-dash-private-999',
+        byokProvider: 'dashscope',
+      },
+      { db, fetchImpl: modelCapturingFetch },
+    );
+    assert.equal(r3.cacheHit, false);
+    assert.equal(r3.analysis.parsedSpecs.analyzerMeta.model, altDashModel);
+    assert.equal(requestedModels[0], altDashModel);
+    assert.equal(dashCalls, 2);
+
+    // 5. Lowering stored parserVersion in DB must also invalidate cache on next call
+    const currentRow = await db.garmentAnalysis.findUniqueOrThrow({ where: { id: r3.analysis.id } });
+    const specsObj = JSON.parse(currentRow.parsedSpecsJson) as {
+      analyzerMeta: { parserVersion?: number };
+    };
+    specsObj.analyzerMeta.parserVersion = 1;
+    await db.garmentAnalysis.update({
+      where: { id: r3.analysis.id },
+      data: { parsedSpecsJson: JSON.stringify(specsObj) },
+    });
+
+    const r4 = await analyzeGarmentForUser(
+      user.id,
+      {
+        garmentImageDataUrl: garment,
+        byokApiKey: 'sk-dash-private-999',
+        byokProvider: 'dashscope',
+      },
+      { db, fetchImpl: modelCapturingFetch },
+    );
+    assert.equal(r4.cacheHit, false);
+    assert.equal(r4.analysis.parsedSpecs.analyzerMeta.parserVersion, 2);
+    assert.equal(dashCalls, 3);
+  } finally {
+    if (prevDashModel === undefined) delete process.env.DASHSCOPE_VLM_MODEL;
+    else process.env.DASHSCOPE_VLM_MODEL = prevDashModel;
+  }
 });
 
 test('[Audit 07] Empty or unrelated JSON from upstream is rejected and never overwrites existing valid analysis', async () => {

@@ -143,6 +143,21 @@ export function GarmentAnalyzerWorkbench({
   const [showByokPanel, setShowByokPanel] = useState(false);
   const [byokProvider, setByokProvider] = useState<'zhipu' | 'dashscope'>('zhipu');
   const [byokApiKey, setByokApiKey] = useState('');
+  const [savedByokVlmProvider, setSavedByokVlmProvider] = useState<'zhipu' | 'dashscope' | null>(null);
+
+  useEffect(() => {
+    function syncSavedByok() {
+      const saved = getUserByokKeys(userId).vlm;
+      setSavedByokVlmProvider(saved?.provider ?? null);
+    }
+    syncSavedByok();
+    window.addEventListener('storage', syncSavedByok);
+    window.addEventListener('focus', syncSavedByok);
+    return () => {
+      window.removeEventListener('storage', syncSavedByok);
+      window.removeEventListener('focus', syncSavedByok);
+    };
+  }, [userId]);
 
   // UI interaction states
   const [draggingGarment, setDraggingGarment] = useState(false);
@@ -794,7 +809,7 @@ export function GarmentAnalyzerWorkbench({
 
   const effectiveDisplayProvider: VlmProviderKind = byokApiKey.trim()
     ? byokProvider
-    : activeVlmProvider;
+    : savedByokVlmProvider ?? activeVlmProvider;
 
   const primaryAnalyzeLabel =
     sizeChartDrafts.length > 0
