@@ -2,6 +2,7 @@
 
 import { useRouter } from 'next/navigation';
 import { useEffect, useId, useRef, useState } from 'react';
+import { ByokKeyManagerCard } from '@/components/ByokKeyManagerCard';
 import {
   ACCOUNT_LIFECYCLE_CHANNEL,
   type AccountLifecycleMessage,
@@ -2282,6 +2283,8 @@ export function ProfileMemoryClient({
           </form>
         </dialog>
       </section>
+
+      <ByokKeyManagerCard userId={initialSnapshot.userId} />
     </div>
   );
 }

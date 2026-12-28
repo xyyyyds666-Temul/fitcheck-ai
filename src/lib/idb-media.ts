@@ -483,6 +483,7 @@ export async function purgeUserLocalMediaVerified(userId: string): Promise<{
   deletedEmptyDatabase: boolean;
 }> {
   if (typeof indexedDB === 'undefined') {
+    clearScopedWebStorage(userId, true);
     return { purgedUserRecords: true, deletedEmptyDatabase: false };
   }
 

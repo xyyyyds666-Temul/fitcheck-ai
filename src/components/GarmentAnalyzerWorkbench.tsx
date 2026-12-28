@@ -7,6 +7,7 @@ import {
   PLATFORM_TAG_OPTIONS,
   describeSizeChartSource,
 } from '@/lib/analyze-shared';
+import { getUserByokKeys } from '@/lib/byok-store';
 import {
   ACCOUNT_LIFECYCLE_CHANNEL,
   type AccountLifecycleMessage,
@@ -577,6 +578,11 @@ export function GarmentAnalyzerWorkbench({
     const chartPayloads = resolvedSubmission.sizeCharts.map(item => item.dataUrl);
     const effectiveSkippedChart = resolvedSubmission.skippedSizeChart;
     const trimmedByok = byokApiKey.trim();
+    const savedLocalVlm = !trimmedByok ? getUserByokKeys(userId).vlm : null;
+    const effectiveByokKey = trimmedByok || savedLocalVlm?.apiKey || '';
+    const effectiveByokProvider = trimmedByok
+      ? byokProvider
+      : savedLocalVlm?.provider ?? byokProvider;
 
     const requestBody: Record<string, unknown> = {
       garmentImageDataUrl: targetGarment.dataUrl,
@@ -591,9 +597,9 @@ export function GarmentAnalyzerWorkbench({
     if (priceTouched) {
       requestBody.priceCny = trimmedPrice !== '' ? Number(trimmedPrice) : null;
     }
-    if (trimmedByok) {
-      requestBody.byokApiKey = trimmedByok;
-      requestBody.byokProvider = byokProvider;
+    if (effectiveByokKey) {
+      requestBody.byokApiKey = effectiveByokKey;
+      requestBody.byokProvider = effectiveByokProvider;
     }
 
     try {

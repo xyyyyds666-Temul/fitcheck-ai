@@ -29,21 +29,23 @@ export interface TryOnProviderKeyGuide {
 }
 
 export const TRYON_PROVIDER_KEY_GUIDES: Record<LiveTryOnProviderKind, TryOnProviderKeyGuide> = {
-  dashscope: {
-    provider: 'dashscope',
-    name: '阿里云百炼（推荐主试穿）',
-    modelHint: 'aitryon-plus（OutfitAnyone 高清版）',
-    consoleUrl: 'https://bailian.console.aliyun.com/',
-    stepsSummary: '登录后进入「设置 → API-Key → 创建 API-Key」，复制生成的密钥粘贴到下方。',
-    priceNote: 'Plus 高清版约 ¥0.50 / 张（基础版 aitryon 约 ¥0.20 / 张，以百炼控制台实时报价为准）',
-  },
   volcengine: {
     provider: 'volcengine',
-    name: '火山方舟（推荐主试穿 / 叠穿）',
+    name: '火山方舟（推荐 · 支持叠穿/配饰）',
     modelHint: 'doubao-seedream-5-0-pro-260628',
     consoleUrl: 'https://console.volcengine.com/ark',
-    stepsSummary: '实名后在「模型广场」开通 Doubao-Seedream 5.0 Pro，再进入「API Key 管理 → 新建 API Key」复制粘贴。',
-    priceNote: '按张/分辨率计费（以火山方舟控制台实时报价为准）',
+    stepsSummary:
+      '实名后在「模型广场」开通 Doubao-Seedream 5.0 Pro（小技巧：可直接问火山方舟网页里的 AI 助手「帮我开通 Seedream 模型」），再进入「API Key 管理 → 新建」，复制粘贴到本页下方输入框（仅存本机浏览器；如为站长部署服务端，则配在环境变量 TRYON_VOLCENGINE_API_KEY）。',
+    priceNote: '按张/分辨率计费（以火山方舟控制台实时报价为准，记得在费用中心充值防 429）',
+  },
+  dashscope: {
+    provider: 'dashscope',
+    name: '阿里云百炼试穿（备选 · 不支持配饰/双上装）',
+    modelHint: 'aitryon-plus（仅限试穿；识衣请用 qwen-vl-plus）',
+    consoleUrl: 'https://bailian.console.aliyun.com/',
+    stepsSummary:
+      '登录后进入「设置 → API-Key → 创建 API-Key」，复制粘贴到本页下方试穿输入框（如为站长部署服务端，则须单独配在环境变量 TRYON_DASHSCOPE_API_KEY，勿与识衣 DASHSCOPE_API_KEY 混用）。不支持同时叠加「上装+外套」或「配饰」槽位。',
+    priceNote: 'Plus 高清版约 ¥0.50 / 张（以百炼控制台实时报价为准，记得在费用中心充值）',
   },
 };
 
