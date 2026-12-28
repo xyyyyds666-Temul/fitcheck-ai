@@ -29,7 +29,7 @@ export default async function RootLayout({
     <html lang="zh-CN">
       <body className="min-h-screen flex flex-col">
         <Navbar user={user} initialDailyCredits={initialDailyCredits} />
-        <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6">{children}</main>
+        <main className="mx-auto w-full max-w-[1600px] flex-1 px-4 py-5 sm:px-6">{children}</main>
         <footer className="border-t border-zinc-200/80 py-5 text-center text-xs text-zinc-500">
           FitCheck AI · 个人原图仅存本机浏览器（零云端留存，绝不用于模型训练）
         </footer>

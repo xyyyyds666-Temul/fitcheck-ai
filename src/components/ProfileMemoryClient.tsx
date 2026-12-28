@@ -1257,15 +1257,9 @@ export function ProfileMemoryClient({
       <section className="rounded-3xl border border-zinc-200 bg-white p-6 shadow-xs sm:p-8">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1.5">
-            <span className="inline-block rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-950">
-              个人长期穿搭记忆库 · 零云端原图留存
-            </span>
             <h1 className="text-2xl font-bold tracking-tight text-zinc-900">
               {initialSnapshot.username} 的身材、衣橱与专属试衣形象
             </h1>
-            <p className="max-w-2xl text-xs leading-relaxed text-zinc-600">
-              这里填写的净身材参数与常穿主力单品，将在每次粘贴网购截图时自动计算精确尺码余量、毒舌劝退雷点与「一衣多搭」百搭分。你的任何真人照片仅保存在当前浏览器本地 IndexedDB。
-            </p>
           </div>
           <div className="rounded-xl border border-zinc-200 bg-zinc-50 px-4 py-2.5 text-xs text-zinc-700">
             <div>
@@ -1281,10 +1275,7 @@ export function ProfileMemoryClient({
       {/* Section 1: Exclusive Try-On Avatar (Local IndexedDB Only) */}
       <section className="rounded-3xl border border-zinc-200 bg-white p-6 shadow-xs sm:p-8">
         <div className="space-y-1">
-          <h2 className="text-lg font-bold text-zinc-900">一、我的专属试衣形象（仅存本机浏览器）</h2>
-          <p className="text-xs text-zinc-600">
-            你的个人参考照或生成的专属试衣模特仅保存在当前浏览器 IndexedDB 中，服务端数据库零落盘。随时可在这里更换或清除。
-          </p>
+          <h2 className="text-lg font-bold text-zinc-900">一、我的专属试衣形象</h2>
         </div>
 
         <div className="mt-5 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-5">
@@ -1295,16 +1286,9 @@ export function ProfileMemoryClient({
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
                     src={displayedPreviewUrl}
-                    alt="仅存本机浏览器的专属试衣形象预览"
+                    alt="专属试衣形象预览"
                     className="max-h-72 w-auto rounded-xl border border-zinc-200 object-contain"
                   />
-                  {displayedAvatarMeta ? (
-                    <div className="mt-2 text-center text-[11px] text-zinc-600">
-                      <span className="font-semibold text-emerald-800">本机隔离形象</span> ·{' '}
-                      {displayedAvatarMeta.width}×{displayedAvatarMeta.height} ·{' '}
-                      {displayedAvatarMeta.sizeKb} KB
-                    </div>
-                  ) : null}
                 </>
               ) : (
                 <div className="py-14 text-center text-xs text-zinc-500">
@@ -1317,15 +1301,6 @@ export function ProfileMemoryClient({
             </div>
 
             <div className="space-y-4 lg:col-span-8">
-              <div className="space-y-1">
-                <h3 className="text-sm font-bold text-zinc-900">
-                  本机 IndexedDB 原图隔离保险箱
-                </h3>
-                <p className="text-xs leading-relaxed text-zinc-600">
-                  照片选入后在本地自动等比压缩并写入当前账号隔离的 fitcheck-local-media 存储区，试穿时仅在内存秒级转发即焚，绝不上传云端存储。
-                </p>
-              </div>
-
               <div className="flex flex-wrap items-center gap-3">
                 <label
                   htmlFor={`${uid}-avatar-upload`}
@@ -1386,9 +1361,6 @@ export function ProfileMemoryClient({
           <h2 id={`${uid}-body-heading`} className="text-lg font-bold text-zinc-900">
             二、个人净身材档案 & 审美雷区记忆
           </h2>
-          <p className="text-xs text-zinc-600">
-            身高与体重为必填项（用于衣长比例与基础码数推算）；补充净胸围/腰围/臀围/肩宽后可激活厘米级余量比对。
-          </p>
         </div>
 
         <form
@@ -1678,10 +1650,7 @@ export function ProfileMemoryClient({
             ) : null}
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <span className="text-xs text-zinc-500">
-              所有尺码与偏好按当前账号严格隔离保存
-            </span>
+          <div className="flex flex-wrap items-center justify-end gap-3">
             <button
               type="submit"
               disabled={isProfileOrPrivacyBusy}
@@ -1699,37 +1668,6 @@ export function ProfileMemoryClient({
           <h2 id={`${uid}-wardrobe-heading`} className="text-lg font-bold text-zinc-900">
             三、我的现有常穿衣橱（推荐录入 3~10 件主力单品）
           </h2>
-          <p className="text-xs text-zinc-600">
-            买新衣服前，AI 会自动拿它和你家里现有的裤子、外套做搭配模拟，算出一衣多搭「百搭分」，防止买回孤品闲置。
-          </p>
-        </div>
-
-        {/* 1-Click Quick Templates */}
-        <div className="mt-4 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-4">
-          <div className="text-xs font-semibold text-zinc-800">
-            懒人 1 秒导入家里常见基础款（点击直接加入衣橱）：
-          </div>
-          <div className="mt-2.5 flex flex-wrap gap-2">
-            {QUICK_WARDROBE_TEMPLATES.map(tpl => (
-              <button
-                key={tpl.name}
-                type="button"
-                disabled={addingWardrobe || destroying}
-                onClick={() =>
-                  void submitWardrobeItem({
-                    name: tpl.name,
-                    category: tpl.category,
-                    color: tpl.color,
-                    fitStyle: tpl.fitStyle,
-                    season: tpl.season,
-                  })
-                }
-                className="rounded-xl border border-zinc-300 bg-white px-3 py-1.5 text-xs font-medium text-zinc-800 transition hover:border-zinc-900 hover:bg-amber-50/40 disabled:opacity-50"
-              >
-                + {tpl.name}
-              </button>
-            ))}
-          </div>
         </div>
 
         {/* Custom Wardrobe Form */}
@@ -1828,35 +1766,7 @@ export function ProfileMemoryClient({
             />
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-1 sm:col-span-12">
-            <div className="flex items-center gap-3">
-              <label
-                htmlFor={`${uid}-w-thumb`}
-                className={`rounded-xl border border-zinc-300 bg-zinc-50 px-3 py-2 text-xs font-medium text-zinc-700 ${
-                  destroying ? 'cursor-not-allowed opacity-50' : 'cursor-pointer hover:bg-zinc-100'
-                }`}
-              >
-                可选：选单品图本地提取主色（仅存本机）
-              </label>
-              <input
-                id={`${uid}-w-thumb`}
-                name="wardrobeLocalThumb"
-                type="file"
-                accept="image/jpeg,image/png,image/webp"
-                disabled={destroying}
-                onChange={handleWardrobeThumbSelect}
-                className="sr-only"
-              />
-              {pendingThumbPreview ? (
-                /* eslint-disable-next-line @next/next/no-img-element */
-                <img
-                  src={pendingThumbPreview}
-                  alt="待添加单品本地缩略图"
-                  className="h-10 w-10 rounded-lg border border-zinc-200 object-cover"
-                />
-              ) : null}
-            </div>
-
+          <div className="flex flex-wrap items-center justify-end gap-3 pt-1 sm:col-span-12">
             <button
               type="submit"
               disabled={addingWardrobe || destroying}
@@ -1924,15 +1834,55 @@ export function ProfileMemoryClient({
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    disabled={deletingItemId === item.id || destroying}
-                    onClick={() => void handleDeleteWardrobeItem(item.id)}
-                    aria-label={`删除衣橱单品 ${item.name}`}
-                    className="shrink-0 rounded-lg border border-zinc-300 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-600 hover:border-red-300 hover:text-red-700 disabled:opacity-50"
-                  >
-                    {deletingItemId === item.id ? '...' : '删除'}
-                  </button>
+                  <div className="flex shrink-0 flex-col items-end gap-1.5">
+                    <label className="cursor-pointer rounded-lg border border-zinc-300 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100">
+                      {thumbUrl ? '换图' : '上传图片'}
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        className="sr-only"
+                        onChange={e => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          if (!file) return;
+                          void (async () => {
+                            try {
+                              const processed = await processLocalWardrobeThumbnail(file);
+                              const saved = await saveLocalGarmentThumb(
+                                initialSnapshot.userId,
+                                item.id,
+                                processed.blob,
+                              );
+                              const nextUrl = URL.createObjectURL(saved.blob);
+                              setWardrobeThumbUrls(cur => {
+                                const prev = cur[item.id];
+                                if (prev) URL.revokeObjectURL(prev);
+                                return { ...cur, [item.id]: nextUrl };
+                              });
+                              setWardrobeBanner({
+                                type: 'ok',
+                                text: `已为「${item.name}」保存本机图片，可在穿搭工作台「日常」tab 拖拽搭配`,
+                              });
+                            } catch {
+                              setWardrobeBanner({
+                                type: 'err',
+                                text: '图片处理或保存失败，请换一张 JPG/PNG/WebP 图片重试',
+                              });
+                            }
+                          })();
+                        }}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      disabled={deletingItemId === item.id || destroying}
+                      onClick={() => void handleDeleteWardrobeItem(item.id)}
+                      aria-label={`删除衣橱单品 ${item.name}`}
+                      className="rounded-lg border border-zinc-300 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-600 hover:border-red-300 hover:text-red-700 disabled:opacity-50"
+                    >
+                      {deletingItemId === item.id ? '...' : '删除'}
+                    </button>
+                  </div>
                 </li>
               );
             })}
@@ -1947,9 +1897,6 @@ export function ProfileMemoryClient({
             <h2 className="text-base font-bold text-red-950">
               四、隐私终极兜底：一键彻底销毁原图、试穿记录并注销账号
             </h2>
-            <p className="max-w-2xl text-xs leading-relaxed text-red-900/80">
-              执行后将优先清空并校验本机浏览器 IndexedDB 中当前账号的全部图片（全身照、衣橱缩略图、试穿成片；不影响同设备其他账号），随后在服务端事务级物理删除账号及关联的全部业务记录，不可恢复。
-            </p>
           </div>
           <button
             type="button"

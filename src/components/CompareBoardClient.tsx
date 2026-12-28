@@ -376,12 +376,6 @@ export function CompareBoardClient({ userId, initialLooks }: CompareBoardClientP
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <Link
-              href="/"
-              className="rounded-xl border border-zinc-300 bg-white px-4 py-2 text-xs font-medium text-zinc-800 hover:bg-zinc-50"
-            >
-              回工作台试穿
-            </Link>
             <button
               type="button"
               disabled={selectedLooks.length < MIN_PK_SELECTION}
@@ -425,12 +419,6 @@ export function CompareBoardClient({ userId, initialLooks }: CompareBoardClientP
             >
               {onlyFavorites ? '❤️ 仅看已收藏（开启）' : '♡ 只看收藏'}
             </button>
-          </div>
-
-          <div className="text-xs text-zinc-500">
-            {selectedLooks.length < MIN_PK_SELECTION
-              ? `至少勾选 ${MIN_PK_SELECTION} 套即可开启并排 PK`
-              : `已勾选 ${selectedLooks.length} 套，点击上方「开始同屏 PK」并排对比`}
           </div>
         </div>
 
@@ -593,9 +581,6 @@ export function CompareBoardClient({ userId, initialLooks }: CompareBoardClientP
           <h2 className="text-base font-bold text-zinc-900">
             我的试衣库（{filteredLooks.length} 套）
           </h2>
-          <span className="text-[11px] text-zinc-500">
-            隐私说明：成片原图仅保存在当前浏览器 IndexedDB，服务端仅保存文字元数据
-          </span>
         </div>
 
         {filteredLooks.length === 0 ? (
@@ -725,12 +710,6 @@ export function CompareBoardClient({ userId, initialLooks }: CompareBoardClientP
                         </span>
                       ) : null}
                     </div>
-
-                    {slotLabels.length > 0 ? (
-                      <p className="line-clamp-2 text-[11px] text-zinc-500">
-                        {slotLabels.join(' · ')}
-                      </p>
-                    ) : null}
 
                     {/* Group inline editor */}
                     {editingGroupLookId === look.id ? (

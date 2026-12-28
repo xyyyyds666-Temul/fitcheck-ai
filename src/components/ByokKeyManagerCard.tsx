@@ -128,7 +128,7 @@ export function ByokKeyManagerCard({ userId }: ByokKeyManagerCardProps) {
         <div className="space-y-1">
           <div className="font-bold text-amber-950">识衣 / 尺码表 OCR 通道（文字与结构识别）</div>
           <p className="text-amber-900">
-            若服务端启用智谱则默认使用 <strong>免费 glm-4v-flash</strong>（¥0 不扣试穿额度，测试与 CI 默认 mock）；
+            若服务端启用智谱则默认使用 <strong>免费 glm-4v-flash</strong>（¥0 不扣试穿额度）；
             如需更高精度尺码表 OCR，可在此填入个人 <strong>阿里云百炼 qwen-vl-plus</strong> Key（个人计费，仅存本机浏览器）。
           </p>
         </div>
@@ -314,11 +314,61 @@ export function ByokKeyManagerCard({ userId }: ByokKeyManagerCardProps) {
           配置流程图：如何开通模型、获取独立 Key 与充值余额
         </h3>
 
-        {/* Flowchart A: Volcengine recommended try-on */}
+        {/* Flowchart A: DashScope VLM */}
         <div className="rounded-2xl border border-zinc-200 bg-zinc-50/70 p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="font-bold text-zinc-900">
-              路线 A（推荐 · 试穿生图/叠穿）：火山方舟 doubao-seedream-5-0-pro-260628
+              路线 A（仅限识衣 / 尺码表 OCR）：阿里云百炼（qwen-vl-plus）
+            </span>
+            <a
+              href="https://bailian.console.aliyun.com/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-semibold text-orange-700 underline"
+            >
+              打开阿里云百炼控制台 →
+            </a>
+          </div>
+          <div className="grid gap-2 text-[11px] sm:grid-cols-4">
+            <div className="rounded-xl border border-zinc-200 bg-white p-2.5">
+              <div className="font-bold text-zinc-800">① 开通百炼服务</div>
+              <p className="mt-1 text-zinc-600">登录阿里云百炼并开通模型服务（如 qwen-vl-plus）。</p>
+            </div>
+            <div className="rounded-xl border border-zinc-200 bg-white p-2.5">
+              <div className="font-bold text-zinc-800">② 生成并区分 Key</div>
+              <p className="mt-1 text-zinc-600">
+                进入「设置 → API-Key → 创建」。识衣百炼填<strong>第 1 栏</strong>（服务端变量 DASHSCOPE_API_KEY；智谱为 ZHIPU_API_KEY）。
+              </p>
+            </div>
+            <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-2.5">
+              <div className="font-bold text-amber-950">③ 仅用于识衣识别</div>
+              <p className="mt-1 text-amber-900">
+                阿里云百炼 Key <strong>不要填到试穿栏</strong>；试穿生图统一使用下方路线 B 的火山方舟。
+              </p>
+            </div>
+            <div className="rounded-xl border border-zinc-200 bg-white p-2.5">
+              <div className="font-bold text-zinc-800">④ 充值防欠费报错</div>
+              <p className="mt-1 text-zinc-600">
+                前往「
+                <a
+                  href="https://billing-cost.console.aliyun.com/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-orange-700 underline"
+                >
+                  阿里云费用与成本
+                </a>
+                」充值余额或查账单。
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Flowchart B: Volcengine recommended try-on */}
+        <div className="rounded-2xl border border-zinc-200 bg-zinc-50/70 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-bold text-zinc-900">
+              路线 B（推荐 · 试穿生图/叠穿）：火山方舟 doubao-seedream-5-0-pro-260628
             </span>
             <a
               href="https://console.volcengine.com/ark"
@@ -364,61 +414,7 @@ export function ByokKeyManagerCard({ userId }: ByokKeyManagerCardProps) {
             </div>
           </div>
         </div>
-
-        {/* Flowchart B: DashScope VLM + optional aitryon-plus */}
-        <div className="rounded-2xl border border-zinc-200 bg-zinc-50/70 p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="font-bold text-zinc-900">
-              路线 B（仅限识衣 / 尺码表 OCR）：阿里云百炼（qwen-vl-plus）
-            </span>
-            <a
-              href="https://bailian.console.aliyun.com/"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="font-semibold text-orange-700 underline"
-            >
-              打开阿里云百炼控制台 →
-            </a>
-          </div>
-          <div className="grid gap-2 text-[11px] sm:grid-cols-4">
-            <div className="rounded-xl border border-zinc-200 bg-white p-2.5">
-              <div className="font-bold text-zinc-800">① 开通百炼服务</div>
-              <p className="mt-1 text-zinc-600">登录阿里云百炼并开通模型服务（如 qwen-vl-plus）。</p>
-            </div>
-            <div className="rounded-xl border border-zinc-200 bg-white p-2.5">
-              <div className="font-bold text-zinc-800">② 生成并区分 Key</div>
-              <p className="mt-1 text-zinc-600">
-                进入「设置 → API-Key → 创建」。识衣百炼填<strong>第 1 栏</strong>（服务端变量 DASHSCOPE_API_KEY；智谱为 ZHIPU_API_KEY）。
-              </p>
-            </div>
-            <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-2.5">
-              <div className="font-bold text-amber-950">③ 仅用于识衣识别</div>
-              <p className="mt-1 text-amber-900">
-                阿里云百炼 Key <strong>不要填到试穿栏</strong>；试穿生图统一使用上方路线 A 的火山方舟。
-              </p>
-            </div>
-            <div className="rounded-xl border border-zinc-200 bg-white p-2.5">
-              <div className="font-bold text-zinc-800">④ 充值防欠费报错</div>
-              <p className="mt-1 text-zinc-600">
-                前往「
-                <a
-                  href="https://billing-cost.console.aliyun.com/"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-orange-700 underline"
-                >
-                  阿里云费用与成本
-                </a>
-                」充值余额或查账单。
-              </p>
-            </div>
-          </div>
-        </div>
       </div>
-
-      <p className="mt-5 text-[11px] text-zinc-500">
-        提示：调用模型报错时，系统会自动弹窗说明具体原因和解决建议，无需手动查表。
-      </p>
     </section>
   );
 }

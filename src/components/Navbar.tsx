@@ -85,7 +85,7 @@ export function Navbar({ user, initialDailyCredits = null }: NavbarProps) {
 
   return (
     <header className="sticky top-0 z-30 border-b border-zinc-200/80 bg-[#faf8f5]/90 backdrop-blur-md">
-      <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
+      <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
         <div className="flex items-center gap-6">
           <Link href="/" className="flex items-center gap-2.5 text-zinc-900">
             <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-zinc-900 text-xs font-bold tracking-wider text-amber-50">
@@ -93,9 +93,6 @@ export function Navbar({ user, initialDailyCredits = null }: NavbarProps) {
             </span>
             <div>
               <span className="text-base font-bold tracking-tight">FitCheck AI</span>
-              <span className="ml-2 hidden rounded-full border border-zinc-300 px-2 py-0.5 text-[11px] font-medium text-zinc-600 sm:inline-block">
-                跨平台穿搭避雷台
-              </span>
             </div>
           </Link>
 
