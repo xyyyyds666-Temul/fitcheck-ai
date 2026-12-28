@@ -541,7 +541,7 @@ async function reserveServerFundedLiveVlmQuota(
   if (dailyCap <= 0) {
     throw new VlmAnalyzerError(
       'LIVE_VLM_DAILY_CAP_REACHED',
-      '服务端内置实模识衣今日公共额度已达上限，请在页面展开「切换智谱/百炼 BYOK」填入个人密钥继续使用',
+      '服务端内置实模识衣今日公共额度已达上限，请前往「个人 API 密钥管理」（/keys）填入个人密钥继续使用',
       429,
     );
   }
@@ -593,7 +593,7 @@ async function reserveServerFundedLiveVlmQuota(
     await releaseSlidingCooldownLock(db, cooldownKey);
     throw new VlmAnalyzerError(
       'LIVE_VLM_DAILY_CAP_REACHED',
-      `全站今日免费实模识衣调用已达保护上限（${dailyCap} 次），可填入您自己的智谱免费 API Key（BYOK）继续使用`,
+      `全站今日免费实模识衣调用已达保护上限（${dailyCap} 次），请前往「个人 API 密钥管理」（/keys）填入个人 API Key 继续使用`,
       429,
     );
   }
