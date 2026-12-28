@@ -41,6 +41,13 @@ import {
   WARDROBE_CATEGORY_LABELS,
   type WardrobeCategory,
 } from '@/lib/profile-shared';
+import {
+  DEFAULT_PRIORITY_RANKING,
+  RANK_WEIGHT_LADDER,
+  SCORE_DIMENSION_META,
+  type ScoreDimensionKey,
+  isValidPriorityRanking,
+} from '@/lib/scoring';
 
 interface ProfileMemoryClientProps {
   initialSnapshot: UserMemorySnapshot;
@@ -226,6 +233,27 @@ export function ProfileMemoryClient({
   const [avoidTags, setAvoidTags] = useState<string[]>(
     initialSnapshot.bodyProfile?.styleMemory.avoid ?? [],
   );
+  const [priorityRanking, setPriorityRanking] = useState<ScoreDimensionKey[]>(() =>
+    isValidPriorityRanking(initialSnapshot.bodyProfile?.styleMemory.priorityRanking)
+      ? [...initialSnapshot.bodyProfile.styleMemory.priorityRanking]
+      : [...DEFAULT_PRIORITY_RANKING],
+  );
+  const [hasSavedRanking, setHasSavedRanking] = useState<boolean>(() =>
+    isValidPriorityRanking(initialSnapshot.bodyProfile?.styleMemory.priorityRanking),
+  );
+  const [showAdvancedTags, setShowAdvancedTags] = useState(false);
+
+  function movePriorityItem(index: number, delta: -1 | 1) {
+    setPriorityRanking(prev => {
+      const target = index + delta;
+      if (target < 0 || target >= prev.length) return prev;
+      const next = [...prev];
+      const temp = next[index]!;
+      next[index] = next[target]!;
+      next[target] = temp;
+      return next;
+    });
+  }
   const [newLikedInput, setNewLikedInput] = useState('');
   const [newAvoidInput, setNewAvoidInput] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
@@ -917,6 +945,7 @@ export function ProfileMemoryClient({
           skinTone: skinTone || null,
           presetAvatarId: manualPresetAvatarId,
           styleMemory: {
+            priorityRanking,
             liked: likedTags,
             avoid: avoidTags,
           },
@@ -944,6 +973,10 @@ export function ProfileMemoryClient({
         setSkinTone(savedProfile.skinTone ?? '');
         setLikedTags(savedProfile.styleMemory.liked);
         setAvoidTags(savedProfile.styleMemory.avoid);
+        if (isValidPriorityRanking(savedProfile.styleMemory.priorityRanking)) {
+          setPriorityRanking([...savedProfile.styleMemory.priorityRanking]);
+          setHasSavedRanking(true);
+        }
         // Preserve auto-follow mode (`null`) unless user explicitly locked a preset!
         setManualPresetAvatarId(
           savedProfile.presetAvatarLocked ? savedProfile.presetAvatarId : null,
@@ -1499,141 +1532,226 @@ export function ProfileMemoryClient({
             </div>
           </div>
 
-          {/* Style Preference & Avoidance Tags */}
-          <div className="grid gap-5 rounded-2xl border border-zinc-200 bg-zinc-50/60 p-4 sm:grid-cols-2">
-            <div className="space-y-2.5">
-              <label htmlFor={`${uid}-liked-input`} className="block text-xs font-bold text-zinc-900">
-                偏爱版型与审美标签（收藏好衣时也会自动沉淀）
-              </label>
-              <div className="flex gap-2">
-                <input
-                  id={`${uid}-liked-input`}
-                  name="newLikedTag"
-                  type="text"
-                  maxLength={32}
-                  disabled={destroying}
-                  value={newLikedInput}
-                  onChange={e => setNewLikedInput(e.target.value)}
-                  onKeyDown={e => {
-                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                      e.preventDefault();
-                      addTagToList('liked', newLikedInput);
-                    }
-                  }}
-                  placeholder="输入偏好后点添加，如：高腰直筒"
-                  className="min-h-11 flex-1 rounded-xl border border-zinc-400 bg-white px-3 py-2 text-base"
-                />
-                <button
-                  type="button"
-                  disabled={destroying}
-                  onClick={() => addTagToList('liked', newLikedInput)}
-                  className="rounded-xl border border-zinc-300 bg-white px-3.5 py-2 text-xs font-semibold text-zinc-800 hover:bg-zinc-100"
-                >
-                  添加
-                </button>
+          {/* Personalized 5-Dimension Priority Ranking (Required) */}
+          <div className="space-y-3 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-4">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-zinc-900">
+                  买前评分权重排序 <span className="text-xs font-semibold text-orange-600">（必选）</span>
+                </h3>
+                <p className="mt-0.5 text-[11px] text-zinc-600">
+                  按你买衣服时最在意的顺序排好这 5 项，系统会按名次自动映射权重（35% / 25% / 20% / 12% / 8%）为你个性化打分
+                </p>
               </div>
-              <div className="flex flex-wrap gap-1.5">
-                {SUGGESTED_LIKED_TAGS.map(tag => (
-                  <button
-                    key={tag}
-                    type="button"
-                    disabled={destroying}
-                    onClick={() => addTagToList('liked', tag)}
-                    className="rounded-full border border-zinc-300 bg-white px-2.5 py-1 text-[11px] text-zinc-600 hover:border-zinc-500"
-                  >
-                    + {tag}
-                  </button>
-                ))}
-              </div>
-              {likedTags.length > 0 ? (
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  {likedTags.map(tag => (
-                    <span
-                      key={tag}
-                      className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-medium text-emerald-950"
-                    >
-                      {tag}
-                      <button
-                        type="button"
-                        disabled={destroying}
-                        onClick={() => setLikedTags(prev => prev.filter(item => item !== tag))}
-                        aria-label={`移除偏好标签 ${tag}`}
-                        className="ml-0.5 font-bold text-emerald-800 hover:text-emerald-950"
-                      >
-                        ×
-                      </button>
-                    </span>
-                  ))}
-                </div>
-              ) : null}
+              {!hasSavedRanking ? (
+                <span className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-[11px] font-medium text-amber-800">
+                  待保存个性化排序（当前为默认顺序）
+                </span>
+              ) : (
+                <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-medium text-emerald-800">
+                  已启用个性化权重
+                </span>
+              )}
             </div>
 
-            <div className="space-y-2.5">
-              <label htmlFor={`${uid}-avoid-input`} className="block text-xs font-bold text-zinc-900">
-                毒舌重点避雷清单（触碰雷区将强力劝退）
-              </label>
-              <div className="flex gap-2">
-                <input
-                  id={`${uid}-avoid-input`}
-                  name="newAvoidTag"
-                  type="text"
-                  maxLength={32}
-                  disabled={destroying}
-                  value={newAvoidInput}
-                  onChange={e => setNewAvoidInput(e.target.value)}
-                  onKeyDown={e => {
-                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                      e.preventDefault();
-                      addTagToList('avoid', newAvoidInput);
-                    }
-                  }}
-                  placeholder="输入踩雷点，如：落肩显壮 / 易起球"
-                  className="min-h-11 flex-1 rounded-xl border border-zinc-400 bg-white px-3 py-2 text-base"
-                />
-                <button
-                  type="button"
-                  disabled={destroying}
-                  onClick={() => addTagToList('avoid', newAvoidInput)}
-                  className="rounded-xl border border-zinc-300 bg-white px-3.5 py-2 text-xs font-semibold text-zinc-800 hover:bg-zinc-100"
-                >
-                  添加
-                </button>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {SUGGESTED_AVOID_TAGS.map(tag => (
-                  <button
-                    key={tag}
-                    type="button"
-                    disabled={destroying}
-                    onClick={() => addTagToList('avoid', tag)}
-                    className="rounded-full border border-zinc-300 bg-white px-2.5 py-1 text-[11px] text-zinc-600 hover:border-zinc-500"
+            <ol className="space-y-2" aria-label="评分指标优先级排序">
+              {priorityRanking.map((key, idx) => {
+                const meta = SCORE_DIMENSION_META[key];
+                const weightPct = RANK_WEIGHT_LADDER[idx] ?? 0;
+                return (
+                  <li
+                    key={key}
+                    className="flex items-center gap-3 rounded-xl border border-zinc-200 bg-white px-3 py-2.5 shadow-xs"
                   >
-                    + {tag}
-                  </button>
-                ))}
-              </div>
-              {avoidTags.length > 0 ? (
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  {avoidTags.map(tag => (
-                    <span
-                      key={tag}
-                      className="inline-flex items-center gap-1 rounded-full bg-orange-100 px-2.5 py-1 text-xs font-medium text-orange-950"
-                    >
-                      {tag}
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-xs font-bold text-white">
+                      {idx + 1}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-bold text-zinc-900">{meta.label}</div>
+                      <div className="truncate text-[11px] text-zinc-500">{meta.description}</div>
+                    </div>
+                    <span className="shrink-0 rounded-full bg-orange-50 px-2.5 py-0.5 text-xs font-bold text-orange-700">
+                      {weightPct}%
+                    </span>
+                    <div className="flex shrink-0 items-center gap-1">
                       <button
                         type="button"
-                        disabled={destroying}
-                        onClick={() => setAvoidTags(prev => prev.filter(item => item !== tag))}
-                        aria-label={`移除避雷标签 ${tag}`}
-                        className="ml-0.5 font-bold text-orange-800 hover:text-orange-950"
+                        disabled={destroying || idx === 0}
+                        onClick={() => movePriorityItem(idx, -1)}
+                        aria-label={`将「${meta.label}」上移`}
+                        className="rounded-lg border border-zinc-300 bg-white px-2 py-1 text-xs font-semibold text-zinc-700 hover:bg-zinc-100 disabled:opacity-30"
                       >
-                        ×
+                        ↑
                       </button>
-                    </span>
-                  ))}
+                      <button
+                        type="button"
+                        disabled={destroying || idx === priorityRanking.length - 1}
+                        onClick={() => movePriorityItem(idx, 1)}
+                        aria-label={`将「${meta.label}」下移`}
+                        className="rounded-lg border border-zinc-300 bg-white px-2 py-1 text-xs font-semibold text-zinc-700 hover:bg-zinc-100 disabled:opacity-30"
+                      >
+                        ↓
+                      </button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ol>
+          </div>
+
+          {/* Collapsible Optional Advanced Preference & Avoidance Tags */}
+          <div className="rounded-2xl border border-zinc-200 bg-zinc-50/40">
+            <button
+              type="button"
+              onClick={() => setShowAdvancedTags(prev => !prev)}
+              aria-expanded={showAdvancedTags}
+              className="flex w-full items-center justify-between px-4 py-3 text-left text-xs font-semibold text-zinc-700 hover:text-zinc-900"
+            >
+              <span>
+                补充偏爱 / 避雷关键词（可选，高级）
+                {likedTags.length + avoidTags.length > 0
+                  ? ` · 已填 ${likedTags.length + avoidTags.length} 条`
+                  : ''}
+              </span>
+              <span className="text-zinc-500">{showAdvancedTags ? '收起 ▲' : '展开 ▼'}</span>
+            </button>
+            {showAdvancedTags ? (
+              <div className="grid gap-5 border-t border-zinc-200 p-4 sm:grid-cols-2">
+                <div className="space-y-2.5">
+                  <label htmlFor={`${uid}-liked-input`} className="block text-xs font-bold text-zinc-900">
+                    偏爱版型与审美标签（收藏好衣时也会自动沉淀）
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      id={`${uid}-liked-input`}
+                      name="newLikedTag"
+                      type="text"
+                      maxLength={32}
+                      disabled={destroying}
+                      value={newLikedInput}
+                      onChange={e => setNewLikedInput(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                          e.preventDefault();
+                          addTagToList('liked', newLikedInput);
+                        }
+                      }}
+                      placeholder="输入偏好后点添加，如：高腰直筒"
+                      className="min-h-11 flex-1 rounded-xl border border-zinc-400 bg-white px-3 py-2 text-base"
+                    />
+                    <button
+                      type="button"
+                      disabled={destroying}
+                      onClick={() => addTagToList('liked', newLikedInput)}
+                      className="rounded-xl border border-zinc-300 bg-white px-3.5 py-2 text-xs font-semibold text-zinc-800 hover:bg-zinc-100"
+                    >
+                      添加
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {SUGGESTED_LIKED_TAGS.map(tag => (
+                      <button
+                        key={tag}
+                        type="button"
+                        disabled={destroying}
+                        onClick={() => addTagToList('liked', tag)}
+                        className="rounded-full border border-zinc-300 bg-white px-2.5 py-1 text-[11px] text-zinc-600 hover:border-zinc-500"
+                      >
+                        + {tag}
+                      </button>
+                    ))}
+                  </div>
+                  {likedTags.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {likedTags.map(tag => (
+                        <span
+                          key={tag}
+                          className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-medium text-emerald-950"
+                        >
+                          {tag}
+                          <button
+                            type="button"
+                            disabled={destroying}
+                            onClick={() => setLikedTags(prev => prev.filter(item => item !== tag))}
+                            aria-label={`移除偏好标签 ${tag}`}
+                            className="ml-0.5 font-bold text-emerald-800 hover:text-emerald-950"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
                 </div>
-              ) : null}
-            </div>
+
+                <div className="space-y-2.5">
+                  <label htmlFor={`${uid}-avoid-input`} className="block text-xs font-bold text-zinc-900">
+                    毒舌重点避雷清单（触碰雷区将强力劝退）
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      id={`${uid}-avoid-input`}
+                      name="newAvoidTag"
+                      type="text"
+                      maxLength={32}
+                      disabled={destroying}
+                      value={newAvoidInput}
+                      onChange={e => setNewAvoidInput(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                          e.preventDefault();
+                          addTagToList('avoid', newAvoidInput);
+                        }
+                      }}
+                      placeholder="输入踩雷点，如：落肩显壮 / 易起球"
+                      className="min-h-11 flex-1 rounded-xl border border-zinc-400 bg-white px-3 py-2 text-base"
+                    />
+                    <button
+                      type="button"
+                      disabled={destroying}
+                      onClick={() => addTagToList('avoid', newAvoidInput)}
+                      className="rounded-xl border border-zinc-300 bg-white px-3.5 py-2 text-xs font-semibold text-zinc-800 hover:bg-zinc-100"
+                    >
+                      添加
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {SUGGESTED_AVOID_TAGS.map(tag => (
+                      <button
+                        key={tag}
+                        type="button"
+                        disabled={destroying}
+                        onClick={() => addTagToList('avoid', tag)}
+                        className="rounded-full border border-zinc-300 bg-white px-2.5 py-1 text-[11px] text-zinc-600 hover:border-zinc-500"
+                      >
+                        + {tag}
+                      </button>
+                    ))}
+                  </div>
+                  {avoidTags.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {avoidTags.map(tag => (
+                        <span
+                          key={tag}
+                          className="inline-flex items-center gap-1 rounded-full bg-orange-100 px-2.5 py-1 text-xs font-medium text-orange-950"
+                        >
+                          {tag}
+                          <button
+                            type="button"
+                            disabled={destroying}
+                            onClick={() => setAvoidTags(prev => prev.filter(item => item !== tag))}
+                            aria-label={`移除避雷标签 ${tag}`}
+                            className="ml-0.5 font-bold text-orange-800 hover:text-orange-950"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
           </div>
 
           <div role="status" aria-live="polite">

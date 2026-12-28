@@ -1,5 +1,13 @@
 import type { WardrobeCategory } from './profile-shared';
 import type { GarmentSizeRow, ParsedGarmentSpecs } from './providers/vlm-analyzer';
+import {
+  type DimensionRawScoreMap,
+  SCORE_DIMENSION_KEYS,
+  type ScoreBreakdown,
+  type ScoreDimensionKey,
+  clampScore,
+  computeWeightedScoreBreakdown,
+} from './scoring';
 
 export const NO_SUITABLE_SIZE_LABEL = '无合适尺码';
 
@@ -29,11 +37,13 @@ export interface EvaluatedFitReport {
   proportionNote: string | null;
   wardrobeMatchSuggestions: string[];
   styleMemoryHits: string[];
+  scoreBreakdown?: ScoreBreakdown;
 }
 
 export interface FitStyleMemory {
   liked: string[];
   avoid: string[];
+  priorityRanking?: ScoreDimensionKey[];
 }
 
 export interface FitBodyProfileInput {
@@ -955,10 +965,172 @@ function evaluateWardrobeMatch(
   return { wardrobeScore, suggestions };
 }
 
+function buildHeuristicDimensionScores(
+  specs: ParsedGarmentSpecs,
+  bodyProfile: FitBodyProfileInput | null,
+  wardrobeScoreLegacy: number,
+  roastWarnings: string[],
+  dimensionChecks: FitDimensionCheck[],
+  recommendedSize: string | null,
+  priceCny: number | null,
+): DimensionRawScoreMap {
+  const fabricText = [
+    specs.fabricFeelSummary,
+    ...specs.fabricComposition.map(f => `${f.material}${f.percentage ?? ''}%`),
+    ...specs.craftHighlights,
+    ...specs.riskHintsFromVisual,
+    specs.garmentName,
+    specs.subCategory,
+  ]
+    .join(' ')
+    .toLowerCase();
+
+  // 1. Fabric (comfort & care)
+  let fabricScore = 70;
+  const fabricPros: string[] = [];
+  const fabricCons: string[] = [];
+  const naturalMatch = /(棉|真丝|桑蚕丝|亚麻|羊毛|羊绒|天丝|莱赛尔|莫代尔)/.exec(fabricText);
+  const syntheticHeavy = specs.fabricComposition.some(
+    f =>
+      SYNTHETIC_RISK_MATERIALS.some(tok => f.material.toLowerCase().includes(tok)) &&
+      (f.percentage ?? 0) >= 60,
+  );
+  if (naturalMatch) {
+    fabricScore += 16;
+    fabricPros.push(`含「${naturalMatch[1]}」成分，贴身亲肤透气性较好`);
+  }
+  if (fabricText.includes('垂') || fabricText.includes('抗皱') || fabricText.includes('挺括')) {
+    fabricScore += 7;
+    fabricPros.push('面料有垂感/挺括度，日常打理更省心');
+  }
+  if (syntheticHeavy || fabricText.includes('易起球') || fabricText.includes('闷汗')) {
+    fabricScore -= 18;
+    fabricCons.push('化纤占比偏高，存在闷汗或起球风险');
+  }
+  if (fabricText.includes('缩水') || fabricText.includes('不易清洗') || fabricText.includes('干洗')) {
+    fabricScore -= 8;
+    fabricCons.push('洗护要求较高，需留意缩水或打理成本');
+  }
+  if (fabricPros.length === 0) fabricPros.push('基础质感中规中矩，日常穿着可接受');
+
+  // 2. Warmth
+  let warmthScore = 60;
+  const warmthPros: string[] = [];
+  const warmthCons: string[] = [];
+  if (/(羽绒|羊绒|毛呢|加厚|摇粒绒|羊羔|棉服|大衣)/.test(fabricText)) {
+    warmthScore = 88;
+    warmthPros.push('厚实锁温属性强，适合深秋/冬季保暖');
+  } else if (/(羊毛|针织|毛衣|卫衣|风衣|西装|牛仔|长袖)/.test(fabricText)) {
+    warmthScore = 72;
+    warmthPros.push('适中厚薄，春秋单穿或冬季叠穿都顺手');
+  } else if (/(真丝|亚麻|薄|雪纺|短袖|无袖|背心|吊带)/.test(fabricText)) {
+    warmthScore = 44;
+    warmthCons.push('偏轻薄透气，低温天气保暖力不足');
+  }
+  if (specs.category === 'outerwear') {
+    warmthScore += 6;
+    warmthPros.push('外套结构具备外层防风叠穿优势');
+  }
+  if (warmthPros.length === 0 && warmthCons.length === 0) {
+    warmthPros.push('常规四季过渡厚薄，按场景叠穿即可');
+  }
+
+  // 3. Fit / silhouette
+  let fitScore = 72;
+  const fitPros: string[] = [];
+  const fitCons: string[] = [];
+  if (recommendedSize === NO_SUITABLE_SIZE_LABEL) {
+    fitScore -= 30;
+    fitCons.push('当前尺码表无理想余量档位，极易买错码');
+  } else if (recommendedSize) {
+    const tightCount = dimensionChecks.filter(c => c.verdict === 'tight' || c.verdict === 'risky').length;
+    if (tightCount === 0) {
+      fitScore += 14;
+      fitPros.push(`推荐 ${recommendedSize} 码，关键围度余量稳妥`);
+    } else {
+      fitScore -= tightCount * 8;
+      fitCons.push(`${recommendedSize} 码仍有 ${tightCount} 处围度偏紧/偏风险`);
+    }
+  } else {
+    fitCons.push('未提供尺码表，仅按版型特征做保守评估');
+  }
+  if (specs.silhouette === 'regular' || specs.waistline === 'high') {
+    fitScore += 8;
+    fitPros.push('常规/高腰剪裁容错率高，容易穿出利落比例');
+  }
+  if (roastWarnings.some(w => /显壮|显宽|压个子|显胖|显矮/.test(w))) {
+    fitScore -= 14;
+    fitCons.push('触发身型避雷提醒，上身有显壮/压个子风险');
+  }
+  if (fitPros.length === 0 && fitScore >= 65) fitPros.push('版型基础耐穿，日常容错度尚可');
+
+  // 4. Appearance (color / style / skinTone / wardrobe harmony)
+  let appearanceScore = clampScore(Math.round(wardrobeScoreLegacy * 0.7 + 20));
+  const appearancePros: string[] = [];
+  const appearanceCons: string[] = [];
+  const neutral = isNeutralColor(specs.primaryColor);
+  if (neutral) {
+    appearanceScore += 6;
+    appearancePros.push(`「${specs.primaryColor}」属耐看中性色，通勤与日常都好搭`);
+  } else if (/(荧光|亮|玫红|电光)/.test(specs.primaryColor)) {
+    appearanceScore -= 14;
+    appearanceCons.push(`「${specs.primaryColor}」饱和度偏高，挑肤色且搭配门槛高`);
+  }
+  const skin = bodyProfile?.skinTone ?? '';
+  if (skin.includes('暖') && /(米|杏|驼|棕|卡其|焦糖|奶)/.test(specs.primaryColor)) {
+    appearanceScore += 8;
+    appearancePros.push(`暖调色系与你的「${skin}」契合度高，更显气色`);
+  } else if (skin.includes('冷') && /(黑|白|灰|蓝|藏青|炭)/.test(specs.primaryColor)) {
+    appearanceScore += 8;
+    appearancePros.push(`清爽冷中性色衬托你的「${skin}」，显白干净`);
+  }
+  if (appearancePros.length === 0) appearancePros.push(`主色「${specs.primaryColor}」辨识度适中`);
+
+  // 5. Value (price / practicality)
+  let valueScore = 68;
+  const valuePros: string[] = [];
+  const valueCons: string[] = [];
+  if (priceCny && priceCny > 0) {
+    const qualityBoost = naturalMatch ? 12 : syntheticHeavy ? -12 : 0;
+    if (priceCny <= 149) {
+      valueScore = 84 + qualityBoost;
+      valuePros.push(`¥${priceCny} 价格亲民，试错成本低`);
+    } else if (priceCny <= 399) {
+      valueScore = 76 + qualityBoost;
+      valuePros.push(`¥${priceCny} 属主流合理价位，结合面料可评估长期穿戴率`);
+    } else if (priceCny <= 899) {
+      valueScore = 64 + qualityBoost;
+      if (syntheticHeavy) {
+        valueCons.push(`¥${priceCny} 价位偏高，但高化纤面料性价比偏弱`);
+      } else {
+        valuePros.push(`¥${priceCny} 中高价位，更看重版型质感与高频实穿`);
+      }
+    } else {
+      valueScore = 52 + qualityBoost;
+      valueCons.push(`¥${priceCny} 单价较高，建议确认衣橱高频搭配率后再入手`);
+    }
+  } else {
+    valueCons.push('本次未填写价格，暂不计入最终加权分');
+  }
+
+  return {
+    fabric: { score: clampScore(fabricScore), pros: fabricPros, cons: fabricCons },
+    warmth: { score: clampScore(warmthScore), pros: warmthPros, cons: warmthCons },
+    fit: { score: clampScore(fitScore), pros: fitPros, cons: fitCons },
+    appearance: {
+      score: clampScore(appearanceScore),
+      pros: appearancePros,
+      cons: appearanceCons,
+    },
+    value: { score: clampScore(valueScore), pros: valuePros, cons: valueCons },
+  };
+}
+
 export function evaluateGarmentFit(
   specs: ParsedGarmentSpecs,
   bodyProfile: FitBodyProfileInput | null,
   wardrobeItems: FitWardrobeItemInput[],
+  options?: { priceCny?: number | null; forceHeuristicValue?: boolean },
 ): FitEvaluationOutput {
   const isSimulated =
     specs.analyzerMeta.provider === 'mock' || specs.sizeChartSource === 'mock_from_chart';
@@ -1002,9 +1174,46 @@ export function evaluateGarmentFit(
     heightRiskWarning,
     sizeWarnings,
   );
-  const { wardrobeScore, suggestions: wardrobeMatchSuggestions } = evaluateWardrobeMatch(
+  const { wardrobeScore: legacyWardrobeScore, suggestions: wardrobeMatchSuggestions } =
+    evaluateWardrobeMatch(specs, wardrobeItems);
+
+  const normalizedPrice =
+    typeof options?.priceCny === 'number' && Number.isFinite(options.priceCny) && options.priceCny > 0
+      ? options.priceCny
+      : null;
+
+  const heuristicScores = buildHeuristicDimensionScores(
     specs,
-    wardrobeItems,
+    bodyProfile,
+    legacyWardrobeScore,
+    roastWarnings,
+    dimensionChecks,
+    recommendedSize,
+    normalizedPrice,
+  );
+
+  // Merge live VLM 5-dimension scores over deterministic heuristics when available.
+  // When price changed on a cached record or price is omitted, always recompute `value` deterministically.
+  const mergedDimensionScores = {} as DimensionRawScoreMap;
+  for (const key of SCORE_DIMENSION_KEYS) {
+    const vlmEntry = specs.dimensionScores?.[key];
+    const shouldUseHeuristicForValue =
+      key === 'value' && (options?.forceHeuristicValue === true || normalizedPrice === null);
+    if (!shouldUseHeuristicForValue && vlmEntry && Number.isFinite(vlmEntry.score)) {
+      mergedDimensionScores[key] = {
+        score: clampScore(vlmEntry.score),
+        pros: vlmEntry.pros.length > 0 ? vlmEntry.pros : heuristicScores[key].pros,
+        cons: vlmEntry.cons.length > 0 ? vlmEntry.cons : heuristicScores[key].cons,
+      };
+    } else {
+      mergedDimensionScores[key] = heuristicScores[key];
+    }
+  }
+
+  const scoreBreakdown = computeWeightedScoreBreakdown(
+    mergedDimensionScores,
+    bodyProfile?.styleMemory?.priorityRanking,
+    { omitPrice: normalizedPrice === null },
   );
 
   return {
@@ -1021,7 +1230,8 @@ export function evaluateGarmentFit(
       proportionNote,
       wardrobeMatchSuggestions,
       styleMemoryHits,
+      scoreBreakdown,
     },
-    wardrobeScore,
+    wardrobeScore: scoreBreakdown.totalScore,
   };
 }

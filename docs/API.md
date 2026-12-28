@@ -105,7 +105,7 @@
 ### `GET /api/profile`（需登录）
 - **成功 `200`**：`{ "snapshot": UserMemorySnapshot }`，其中：
   - `snapshot` 顶层字段为 `userId`、`username`、`email`、`privacyMode`、`freeTryOnCredits`、`bodyProfile`（未建档时为 `null`）、`wardrobeItems`；
-  - `styleMemory`（`{ "liked": string[], "avoid": string[] }`）、`presetAvatarId`、`presetAvatarLocked` 位于 `snapshot.bodyProfile` 对象内部。
+  - `styleMemory`（`{ "liked": string[], "avoid": string[], "priorityRanking"?: ("fabric"|"warmth"|"fit"|"appearance"|"value")[] }`，其中 `priorityRanking` 为 5 项不重复全排列，对应权重 `35%/25%/20%/12%/8%`；老数据缺省时服务端安全回退默认顺序）、`presetAvatarId`、`presetAvatarLocked` 位于 `snapshot.bodyProfile` 对象内部。
 
 ### `PUT /api/profile`（需登录，同源 JSON ≤ 32KB）
 - **用途**：创建或更新 `BodyProfile`（`heightCm`、`weightKg` 必填；`chestCm`、`waistCm`、`hipCm`、`shoulderCm`、`bodyShape`、`skinTone`、`presetAvatarId`、`privacyMode`、`styleMemory` 选填；严禁包含任何原始图片字段）。
@@ -156,7 +156,7 @@
     "byokProvider": "zhipu | dashscope (可选，传此项必须同时提供有效 byokApiKey)"
   }
   ```
-- **成功 `200`**（保留 Day 3 既有全部必选字段，`dimensionChecks` / `proportionNote` / `wardrobeMatchSuggestions` / `styleMemoryHits` 为 Day 4 `fit-engine` 待扩展可选字段）：
+- **成功 `200`**（保留 Day 3 既有全部必选字段，`dimensionChecks` / `proportionNote` / `wardrobeMatchSuggestions` / `styleMemoryHits` / `scoreBreakdown` 为 Day 4 起扩展可选字段；实模识衣会在 Prompt 中透传当前用户的身高、体重、身型、肤色、本次价格与最多 10 件衣橱单品颜色名称用于 5 维个性化打分，但不落盘或传输原图）：
   ```json
   {
     "ok": true,
@@ -191,7 +191,29 @@
         ],
         "proportionNote": "裤长 102cm 在 160cm 身高上预计盖过脚面",
         "wardrobeMatchSuggestions": ["可搭配你衣橱里的白色修身针织短上衣"],
-        "styleMemoryHits": ["命中你避雷的『高比例聚酯纤维易闷汗』"]
+        "styleMemoryHits": ["命中你避雷的『高比例聚酯纤维易闷汗』"],
+        "scoreBreakdown": {
+          "schemaVersion": 1,
+          "ranking": ["fit", "appearance", "fabric", "value", "warmth"],
+          "totalScore": 84,
+          "decisionLabel": "值得入 | 建议斟酌 | 谨慎避雷",
+          "priceOmitted": false,
+          "isPersonalizedRanking": true,
+          "items": [
+            {
+              "key": "fit",
+              "label": "版型/尺码（上身效果）",
+              "rank": 1,
+              "weightPct": 35,
+              "score": 86,
+              "contribution": 30.1,
+              "pros": ["推荐 M 码，关键围度余量稳妥"],
+              "cons": []
+            }
+          ],
+          "prosSummary": ["[版型] 推荐 M 码，关键围度余量稳妥"],
+          "consSummary": []
+        }
       },
       "wardrobeScore": 84,
       "createdAt": "2026-12-24T00:00:00.000Z"

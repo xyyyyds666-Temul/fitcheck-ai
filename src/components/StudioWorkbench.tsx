@@ -265,6 +265,8 @@ export function StudioWorkbench({
   );
   const [unlinkedTryOnSelected, setUnlinkedTryOnSelected] = useState(false);
   const [sizeChartDataUrls, setSizeChartDataUrls] = useState<string[]>([]);
+  const [analyzePriceInput, setAnalyzePriceInput] = useState('');
+  const [showScoreBreakdown, setShowScoreBreakdown] = useState(true);
   const [analyzing, setAnalyzing] = useState(false);
   const [showSizeTable, setShowSizeTable] = useState(false);
 
@@ -437,6 +439,7 @@ export function StudioWorkbench({
             setTryOnToAnalysisMap({});
             setGarmentToAnalysisMap({});
             setSizeChartDataUrls([]);
+            setAnalyzePriceInput('');
           }
         };
       } catch {
@@ -490,6 +493,23 @@ export function StudioWorkbench({
     }
     return analyses[0] ?? null;
   }, [analyses, selectedAnalysisId]);
+
+  const primaryEquippedId = getPrimaryEquippedItem(equipped)?.id ?? null;
+  const lastPriceSyncKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    const syncKey = `${primaryEquippedId ?? 'none'}|${unlinkedTryOnSelected ? 'unlinked' : (activeAnalysis?.id ?? 'none')}`;
+    if (lastPriceSyncKeyRef.current === syncKey) return;
+    lastPriceSyncKeyRef.current = syncKey;
+    if (unlinkedTryOnSelected || !activeAnalysis) {
+      setAnalyzePriceInput('');
+      return;
+    }
+    setAnalyzePriceInput(
+      typeof activeAnalysis.priceCny === 'number' && activeAnalysis.priceCny > 0
+        ? String(activeAnalysis.priceCny)
+        : '',
+    );
+  }, [primaryEquippedId, unlinkedTryOnSelected, activeAnalysis]);
 
   function resolveValidAnalysisIdForGarment(item: LibraryGarment | null): string | null {
     if (!item) return null;
@@ -1038,6 +1058,17 @@ export function StudioWorkbench({
       return;
     }
 
+    const trimmedPrice = analyzePriceInput.trim();
+    let parsedPriceCny: number | null = null;
+    if (trimmedPrice) {
+      const numeric = Number(trimmedPrice);
+      if (!Number.isFinite(numeric) || numeric <= 0 || numeric > 100000) {
+        showDiagnosisError('请填写大于 0 且不超过 100000 的有效衣服价格（或留空）。', null);
+        return;
+      }
+      parsedPriceCny = Math.round(numeric * 100) / 100;
+    }
+
     const reqSeq = ++analyzeReqSeqRef.current;
     setAnalyzing(true);
     try {
@@ -1049,6 +1080,7 @@ export function StudioWorkbench({
           garmentImageDataUrl: targetGarment.imageDataUrl,
           sizeChartImageDataUrl: sizeChartDataUrls[0] ?? null,
           sizeChartImageDataUrls: sizeChartDataUrls,
+          priceCny: parsedPriceCny,
           ...(savedVlm
             ? { byokApiKey: savedVlm.apiKey, byokProvider: savedVlm.provider }
             : {}),
@@ -1076,6 +1108,7 @@ export function StudioWorkbench({
       setSelectedAnalysisId(newAnalysisId);
       setUnlinkedTryOnSelected(false);
       setSizeChartDataUrls([]);
+      setAnalyzePriceInput(data.analysis.priceCny !== null ? String(data.analysis.priceCny) : '');
 
       // Always bind garmentId -> analysisId (clustering by garment).
       setGarmentToAnalysisMap((prev) => {
@@ -1790,7 +1823,7 @@ export function StudioWorkbench({
           </span>
         </div>
 
-        {/* Optional garment params / size chart upload */}
+        {/* Optional garment params / size chart upload + price input */}
         <div className="rounded-xl border border-amber-200/80 bg-amber-50/40 p-3 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-semibold text-amber-950">上传衣服参数 / 尺码表（可选）</span>
@@ -1811,13 +1844,30 @@ export function StudioWorkbench({
               />
             </label>
           </div>
+          <div className="mt-2.5 flex items-center gap-2 rounded-lg border border-amber-200 bg-white px-2.5 py-1.5">
+            <label htmlFor="studio-analyze-price" className="shrink-0 text-[11px] font-semibold text-amber-950">
+              衣服价格（¥）
+            </label>
+            <input
+              id="studio-analyze-price"
+              type="number"
+              inputMode="decimal"
+              min="1"
+              max="100000"
+              step="any"
+              value={analyzePriceInput}
+              onChange={(e) => setAnalyzePriceInput(e.target.value)}
+              placeholder="建议填写以评估性价比（留空则按其余4项计分）"
+              className="min-w-0 flex-1 bg-transparent text-[11px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none"
+            />
+          </div>
           <button
             type="button"
             disabled={analyzing || equippedList.length === 0}
             onClick={() => void handleRunAnalyze()}
             className="mt-2.5 w-full rounded-lg bg-zinc-900 py-1.5 text-[11px] font-semibold text-white transition hover:bg-zinc-800 disabled:opacity-40"
           >
-            {analyzing ? '正在分析尺码与雷区...' : '免费识衣体检'}
+            {analyzing ? '正在分析尺码与个性化评分...' : '免费识衣体检'}
           </button>
         </div>
 
@@ -1846,8 +1896,22 @@ export function StudioWorkbench({
 
               <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-3">
                 <div className="flex items-center justify-between text-[10px] font-semibold text-zinc-600">
-                  <span>衣橱百搭分</span>
-                  <span>0~100</span>
+                  <span>个性化综合评分</span>
+                  {activeAnalysis.fitReport.scoreBreakdown ? (
+                    <span
+                      className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                        activeAnalysis.fitReport.scoreBreakdown.decisionLabel === '值得入'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : activeAnalysis.fitReport.scoreBreakdown.decisionLabel === '建议斟酌'
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-red-100 text-red-800'
+                      }`}
+                    >
+                      {activeAnalysis.fitReport.scoreBreakdown.decisionLabel}
+                    </span>
+                  ) : (
+                    <span>0~100</span>
+                  )}
                 </div>
                 <div className="mt-1 text-2xl font-bold text-orange-600">
                   {activeAnalysis.wardrobeScore}
@@ -1861,6 +1925,77 @@ export function StudioWorkbench({
                 </div>
               </div>
             </div>
+
+            {activeAnalysis.fitReport.scoreBreakdown ? (
+              <div className="rounded-xl border border-zinc-200 bg-white p-3">
+                <button
+                  type="button"
+                  onClick={() => setShowScoreBreakdown((prev) => !prev)}
+                  className="flex w-full items-center justify-between text-[11px] font-bold text-zinc-800"
+                >
+                  <span>5 维权重明细与加减分理由</span>
+                  <span className="text-[10px] font-medium text-zinc-500">
+                    {showScoreBreakdown ? '收起' : '展开'}
+                  </span>
+                </button>
+                {activeAnalysis.fitReport.scoreBreakdown.priceOmitted ? (
+                  <p className="mt-1 rounded-md bg-amber-50 px-2 py-1 text-[10px] text-amber-800">
+                    本次未填价格，已将「价格/实用性」权重按比例分摊给其余 4 项重算总分
+                  </p>
+                ) : null}
+                {!activeAnalysis.fitReport.scoreBreakdown.isPersonalizedRanking ? (
+                  <p className="mt-1 rounded-md bg-zinc-100 px-2 py-1 text-[10px] text-zinc-600">
+                    当前使用默认权重排序 · 可前往「个人记忆库」自定义 5 维优先级
+                  </p>
+                ) : null}
+                {showScoreBreakdown ? (
+                  <div className="mt-2 space-y-2">
+                    <div className="space-y-1.5">
+                      {activeAnalysis.fitReport.scoreBreakdown.items.map((item) => (
+                        <div key={item.key} className="space-y-0.5">
+                          <div className="flex items-center justify-between text-[10px]">
+                            <span className="font-medium text-zinc-800">
+                              {item.rank}. {item.label}
+                            </span>
+                            <span className="text-zinc-500">
+                              权重 {item.weightPct}% · <strong className="text-zinc-900">{item.score}</strong>分
+                            </span>
+                          </div>
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-100">
+                            <div
+                              className={`h-full rounded-full ${
+                                item.weightPct === 0 ? 'bg-zinc-300' : 'bg-orange-400'
+                              }`}
+                              style={{ width: `${Math.min(100, Math.max(0, item.score))}%` }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                    {activeAnalysis.fitReport.scoreBreakdown.prosSummary.length > 0 ? (
+                      <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 p-2">
+                        <div className="text-[10px] font-bold text-emerald-900">加分点</div>
+                        <ul className="mt-1 space-y-0.5 text-[10px] text-emerald-800">
+                          {activeAnalysis.fitReport.scoreBreakdown.prosSummary.slice(0, 4).map((p, idx) => (
+                            <li key={idx}>+ {p}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : null}
+                    {activeAnalysis.fitReport.scoreBreakdown.consSummary.length > 0 ? (
+                      <div className="rounded-lg border border-rose-200 bg-rose-50/60 p-2">
+                        <div className="text-[10px] font-bold text-rose-900">扣分点</div>
+                        <ul className="mt-1 space-y-0.5 text-[10px] text-rose-800">
+                          {activeAnalysis.fitReport.scoreBreakdown.consSummary.slice(0, 4).map((c, idx) => (
+                            <li key={idx}>- {c}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
 
             {activeAnalysis.fitReport.proportionNote ? (
               <div className="rounded-xl border border-zinc-200 bg-white p-3">
