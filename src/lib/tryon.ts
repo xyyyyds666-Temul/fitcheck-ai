@@ -419,7 +419,7 @@ export async function runTryOnForUser(
       if (!reservedUserSlot) {
         throw new TryOnProviderError(
           'DAILY_FREE_TRYON_CREDITS_EXHAUSTED',
-          `你今天的 ${dailyLimit} 次免费试穿额度已用完（按北京时间 00:00 重置）。可填入个人试穿 API Key 继续，或使用本地简易兜底预览。`,
+          `你今天的 ${dailyLimit} 次免费试穿额度已用完（按北京时间 00:00 重置），请在「个人 API 密钥管理」填入个人试穿 API Key 后继续。`,
           402,
           { isClearlyUnbilled: true },
         );
@@ -433,7 +433,7 @@ export async function runTryOnForUser(
           reservedUserSlot = false;
           throw new TryOnProviderError(
             'LIVE_TRYON_DAILY_CAP_REACHED',
-            '平台今日公共实模试穿次数已达保护上限，请填入个人试穿 API Key 或使用本地简易预览。',
+            '平台今日公共实模试穿次数已达保护上限，请在「个人 API 密钥管理」填入个人试穿 API Key 后继续。',
             429,
             { isClearlyUnbilled: true },
           );

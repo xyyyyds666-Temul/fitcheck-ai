@@ -9,13 +9,14 @@ import { reconcileLocalAvatarWithPrivacyMode } from '@/lib/idb-media';
 
 interface NavbarProps {
   user: PublicUser | null;
+  initialDailyCredits?: number | null;
 }
 
-export function Navbar({ user }: NavbarProps) {
+export function Navbar({ user, initialDailyCredits = null }: NavbarProps) {
   const router = useRouter();
   const [loggingOut, setLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
-  const [liveDailyCredits, setLiveDailyCredits] = useState<number | null>(null);
+  const [liveDailyCredits, setLiveDailyCredits] = useState<number | null>(initialDailyCredits);
 
   const userId = user?.id ?? null;
   const userPrivacyMode = user?.privacyMode ?? null;
@@ -25,6 +26,7 @@ export function Navbar({ user }: NavbarProps) {
       setLiveDailyCredits(null);
       return;
     }
+    setLiveDailyCredits(initialDailyCredits);
     let cancelled = false;
     void fetch('/api/quota', { cache: 'no-store' })
       .then((res) => (res.ok ? res.json() : null))
@@ -46,7 +48,7 @@ export function Navbar({ user }: NavbarProps) {
       cancelled = true;
       window.removeEventListener('fitcheck:quota-updated', onQuotaUpdated);
     };
-  }, [userId]);
+  }, [userId, initialDailyCredits]);
 
   // Global cross-page recovery: if a privacy-tier downgrade (`L3 -> L1` or `L3 -> L2`) was interrupted
   // by tab close, refresh, or navigation to `/` before local cleanup finished, reconcile automatically on any page load.
@@ -107,6 +109,9 @@ export function Navbar({ user }: NavbarProps) {
             <Link href="/compare" className="transition hover:text-zinc-950">
               跨平台 PK 擂台
             </Link>
+            <Link href="/keys" className="transition hover:text-zinc-950">
+              个人 API 密钥
+            </Link>
           </nav>
         </div>
 
@@ -119,7 +124,7 @@ export function Navbar({ user }: NavbarProps) {
               >
                 <span>今日免费试穿</span>
                 <strong className="font-bold text-orange-700">
-                  {liveDailyCredits ?? user.freeTryOnCredits} 次
+                  {liveDailyCredits ?? '--'} 次
                 </strong>
               </div>
               <span className="hidden text-sm font-medium text-zinc-700 sm:inline">

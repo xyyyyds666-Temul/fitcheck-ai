@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { Navbar } from '@/components/Navbar';
 import { getCurrentUser } from '@/lib/auth';
+import { buildLiveQuotaSummary } from '@/lib/quota';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -14,11 +15,20 @@ export default async function RootLayout({
   children: React.ReactNode;
 }>) {
   const user = await getCurrentUser();
+  let initialDailyCredits: number | null = null;
+  if (user) {
+    try {
+      const quota = await buildLiveQuotaSummary(user);
+      initialDailyCredits = quota.dailyFreeTryOnRemaining;
+    } catch {
+      initialDailyCredits = null;
+    }
+  }
 
   return (
     <html lang="zh-CN">
       <body className="min-h-screen flex flex-col">
-        <Navbar user={user} />
+        <Navbar user={user} initialDailyCredits={initialDailyCredits} />
         <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6">{children}</main>
         <footer className="border-t border-zinc-200/80 py-5 text-center text-xs text-zinc-500">
           FitCheck AI · 个人原图仅存本机浏览器（零云端留存，绝不用于模型训练）

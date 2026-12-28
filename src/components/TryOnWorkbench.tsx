@@ -11,14 +11,17 @@ import {
   saveLocalTryOnResult,
 } from '@/lib/idb-media';
 import { PLATFORM_TAG_OPTIONS } from '@/lib/looks-shared';
+import { ApiErrorDiagnosisModal } from '@/components/ApiErrorDiagnosisModal';
+import {
+  type ErrorDiagnosisItem,
+  diagnoseTryOnError,
+  getUserByokKeys,
+  saveUserByokKey,
+} from '@/lib/byok-store';
 import {
   processLocalAvatarImage,
   processLocalGarmentScreenshot,
 } from '@/lib/image-privacy';
-import {
-  LOCAL_FALLBACK_WATERMARK_TEXT,
-  renderLocalFallbackPreviewDataUrl,
-} from '@/lib/local-tryon-preview';
 import { PRESET_AVATARS, getPresetAvatarById } from '@/lib/preset-avatars';
 import type { TryOnProviderKind } from '@/lib/quota';
 import {
@@ -173,6 +176,9 @@ export function TryOnWorkbench({
 
   const [isGenerating, setIsGenerating] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorDiagnosis, setErrorDiagnosis] = useState<ErrorDiagnosisItem | null>(null);
+  const [showErrorModal, setShowErrorModal] = useState(false);
+  const [byokAutoNotice, setByokAutoNotice] = useState<string | null>(null);
   const [resultImageUrl, setResultImageUrl] = useState<string | null>(null);
   const [currentResultLocalKey, setCurrentResultLocalKey] = useState<string | null>(null);
   const [currentResultSignature, setCurrentResultSignature] = useState<string | null>(null);
@@ -491,9 +497,9 @@ export function TryOnWorkbench({
     }
   }
 
-  // BYOK dual-choice modal (only opened when daily free quota is exhausted)
+  // BYOK modal (only opened when daily free quota is exhausted and no local key is saved)
   const [showQuotaModal, setShowQuotaModal] = useState(false);
-  const [byokProvider, setByokProvider] = useState<LiveTryOnProviderKind>('volcengine');
+  const byokProvider: LiveTryOnProviderKind = 'volcengine';
   const [byokApiKey, setByokApiKey] = useState('');
 
   const activeSlotEntries = TRYON_SLOT_KEYS.map((slot) => ({
@@ -695,6 +701,9 @@ export function TryOnWorkbench({
     byokProvider?: LiveTryOnProviderKind;
   }) {
     setErrorMessage(null);
+    setErrorDiagnosis(null);
+    setShowErrorModal(false);
+    setByokAutoNotice(null);
 
     if (activeSlotEntries.length === 0) {
       setErrorMessage('请先至少上传 1 件单品图片到上装 / 下装 / 外套 / 配饰槽位。');
@@ -738,8 +747,13 @@ export function TryOnWorkbench({
       return;
     }
 
-    // Re-check live quota before opening BYOK modal (handles crossing Asia/Shanghai 00:00 without reload).
-    if (dailyRemaining <= 0 && !options?.byokApiKey) {
+    // Re-check live quota before auto-using saved personal Key or opening BYOK modal.
+    // Safety rule: ONLY auto-charge the user's saved personal Key when `/api/quota` explicitly confirms `dailyFreeTryOnRemaining === 0`.
+    let effectiveByokKey = options?.byokApiKey;
+    let effectiveByokProvider = options?.byokProvider ?? byokProvider;
+
+    if (dailyRemaining <= 0 && !effectiveByokKey) {
+      let confirmedRemaining: number | null = null;
       try {
         const qRes = await fetch('/api/quota', { cache: 'no-store' });
         if (qRes.ok) {
@@ -747,22 +761,31 @@ export function TryOnWorkbench({
             quota?: { dailyFreeTryOnRemaining?: number };
           };
           if (typeof qData?.quota?.dailyFreeTryOnRemaining === 'number') {
-            updateDailyRemaining(qData.quota.dailyFreeTryOnRemaining);
-            if (qData.quota.dailyFreeTryOnRemaining <= 0) {
-              setShowQuotaModal(true);
-              return;
-            }
-          } else {
-            setShowQuotaModal(true);
-            return;
+            confirmedRemaining = qData.quota.dailyFreeTryOnRemaining;
+            updateDailyRemaining(confirmedRemaining);
           }
+        }
+      } catch {
+        confirmedRemaining = null;
+      }
+
+      if (confirmedRemaining === null) {
+        setErrorMessage('暂时无法确认今日免费试穿剩余额度，为避免误扣个人 API Key，已暂停本次提交，请稍后重试。');
+        return;
+      }
+
+      if (confirmedRemaining <= 0) {
+        const savedTryOn = getUserByokKeys(userId).tryon;
+        if (savedTryOn) {
+          effectiveByokKey = savedTryOn.apiKey;
+          effectiveByokProvider = savedTryOn.provider;
+          setByokAutoNotice(
+            `今日免费 ${dailyFreeLimit} 次已用完，正在自动使用你本机保存的个人火山方舟（doubao-seedream-5-0-pro-260628）API 计费。`,
+          );
         } else {
           setShowQuotaModal(true);
           return;
         }
-      } catch {
-        setShowQuotaModal(true);
-        return;
       }
     }
 
@@ -776,15 +799,15 @@ export function TryOnWorkbench({
       };
       if (avatarSource === 'L1_PRESET') {
         body.presetAvatarId = presetAvatarId;
-        if (defaultTryOnProvider !== 'mock' || options?.byokApiKey) {
+        if (defaultTryOnProvider !== 'mock' || effectiveByokKey) {
           body.avatarImageDataUrl = await rasterizePresetAvatarToPngDataUrl(presetAvatarId);
         }
       } else {
         body.avatarImageDataUrl = customAvatarDataUrl;
       }
-      if (options?.byokApiKey) {
-        body.byokApiKey = options.byokApiKey;
-        body.byokProvider = options.byokProvider ?? byokProvider;
+      if (effectiveByokKey) {
+        body.byokApiKey = effectiveByokKey;
+        body.byokProvider = effectiveByokProvider;
       }
 
       const res = await fetch('/api/tryon', {
@@ -807,13 +830,32 @@ export function TryOnWorkbench({
 
       if (res.status === 402 || data.error === 'DAILY_FREE_TRYON_CREDITS_EXHAUSTED') {
         updateDailyRemaining(0);
+        // If local dailyRemaining was stale (e.g. consumed on another tab), auto-retry once with saved personal key.
+        if (!effectiveByokKey) {
+          const savedTryOn = getUserByokKeys(userId).tryon;
+          if (savedTryOn) {
+            setIsGenerating(false);
+            setByokAutoNotice(
+              `今日免费 ${dailyFreeLimit} 次已用完，正在自动切换使用你本机保存的个人火山方舟（doubao-seedream-5-0-pro-260628）API 计费。`,
+            );
+            void submitTryOnRequest({
+              byokApiKey: savedTryOn.apiKey,
+              byokProvider: savedTryOn.provider,
+            });
+            return;
+          }
+        }
         setShowQuotaModal(true);
         setErrorMessage(data.message ?? '今日免费试穿额度已用完。');
+        setErrorDiagnosis(diagnoseTryOnError(data.error, res.status));
         return;
       }
 
       if (!res.ok || !data.ok || !data.resultImageDataUrl) {
-        setErrorMessage(data.message ?? '试穿生成失败，请稍后重试。');
+        const msg = data.message ?? '试穿生成失败，请稍后重试。';
+        setErrorMessage(msg);
+        setErrorDiagnosis(diagnoseTryOnError(data.error, res.status));
+        setShowErrorModal(true);
         // Refresh live quota so conservative timeout deductions reflect immediately in UI.
         void fetch('/api/quota', { cache: 'no-store' })
           .then((qRes) => (qRes.ok ? qRes.json() : null))
@@ -906,57 +948,6 @@ export function TryOnWorkbench({
       setErrorMessage('网络请求异常，请稍后重试。');
     } finally {
       setIsGenerating(false);
-    }
-  }
-
-  async function handleLocalFallbackPreview() {
-    setErrorMessage(null);
-    setShowQuotaModal(false);
-
-    if (activeSlotEntries.length === 0) {
-      setErrorMessage('请先至少放入 1 件单品到穿搭槽位后再生成本地预览。');
-      return;
-    }
-    if (avatarSource !== 'L1_PRESET' && !customAvatarDataUrl) {
-      setErrorMessage('当前为 L2 / L3 真人模式，请先上传原始人物底座全身照后再生成本地预览。');
-      return;
-    }
-    if (avatarSource === 'L2_BLUR_FACE' && customAvatarMode !== 'L2_BLUR_FACE') {
-      setErrorMessage('检测到当前图片未经过 L2 本地遮脸处理，请重新上传全身照。');
-      return;
-    }
-
-    try {
-      const dataUrl = await renderLocalFallbackPreviewDataUrl({
-        avatarSource,
-        presetAvatarId,
-        avatarImageDataUrl: customAvatarDataUrl,
-        activeSlots: activeSlotEntries.map(({ slot, item }) => ({
-          slot,
-          label: item.label || TRYON_SLOT_LABELS[slot],
-          imageDataUrl: item.imageDataUrl,
-        })),
-      });
-      const snap = snapshotActiveSlots();
-      setResultImageUrl(dataUrl);
-      setCurrentResultLocalKey(null);
-      setCurrentResultSignature(null);
-      setCurrentResultDefaultTitle(snap.title);
-      setCurrentResultSlotsSnapshot(snap.slotsSummary);
-      setSaveSuccessNotice(null);
-      setResultMeta({
-        mode: 'local_fallback',
-        providerLabel: LOCAL_FALLBACK_WATERMARK_TEXT,
-        usedByok: false,
-        accessoryTip: formatAccessoryTipIfNeeded({
-          hasAccessorySlot: Boolean(
-            slots.accessory && (slots.accessory.imageDataUrl || slots.accessory.analysisId),
-          ),
-          accessoryLabel: slots.accessory?.label,
-        }),
-      });
-    } catch {
-      setErrorMessage('浏览器本地 Canvas 预览生成失败，请更换浏览器重试。');
     }
   }
 
@@ -1237,9 +1228,36 @@ export function TryOnWorkbench({
             </div>
           </div>
 
+          {byokAutoNotice ? (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+              {byokAutoNotice}
+              <Link href="/keys" className="ml-2 font-semibold underline">
+                管理 / 删除个人 Key →
+              </Link>
+            </div>
+          ) : null}
+
           {errorMessage ? (
-            <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700">
-              {errorMessage}
+            <div className="space-y-1.5 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700">
+              <div className="font-semibold">{errorMessage}</div>
+              {errorDiagnosis ? (
+                <div className="rounded-lg bg-white/80 px-2.5 py-1.5 text-[11px] text-zinc-700">
+                  <div>
+                    <strong>排查原因（{errorDiagnosis.code}）：</strong>
+                    {errorDiagnosis.reason}
+                  </div>
+                  <div className="mt-0.5 text-zinc-600">
+                    <strong>解决建议：</strong>
+                    {errorDiagnosis.fix}{' '}
+                    <Link
+                      href="/keys"
+                      className="font-semibold text-orange-700 underline"
+                    >
+                      查看配置流程图与充值指引 →
+                    </Link>
+                  </div>
+                </div>
+              ) : null}
             </div>
           ) : null}
 
@@ -1252,13 +1270,12 @@ export function TryOnWorkbench({
             >
               {isGenerating ? '正在合成试穿图...' : '生成试穿效果'}
             </button>
-            <button
-              type="button"
-              onClick={() => void handleLocalFallbackPreview()}
+            <Link
+              href="/keys"
               className="rounded-xl border border-zinc-300 bg-white px-4 py-2.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50"
             >
-              本地简易预览（零费用不扣次）
-            </button>
+              个人 API 密钥管理
+            </Link>
           </div>
         </div>
 
@@ -1598,22 +1615,8 @@ export function TryOnWorkbench({
 
             {/* Option 1: BYOK */}
             <div className="space-y-3 rounded-xl border border-zinc-200 bg-zinc-50 p-4">
-              <div className="text-xs font-bold text-zinc-900">① 填入对应试穿模型的个人 API Key（继续 AI 试穿）</div>
-              <div className="flex gap-2">
-                {(['dashscope', 'volcengine'] as const).map((p) => (
-                  <button
-                    key={p}
-                    type="button"
-                    onClick={() => setByokProvider(p)}
-                    className={`flex-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
-                      byokProvider === p
-                        ? 'border-zinc-900 bg-zinc-900 text-white'
-                        : 'border-zinc-200 bg-white text-zinc-700'
-                    }`}
-                  >
-                    {TRYON_PROVIDER_KEY_GUIDES[p].name}
-                  </button>
-                ))}
+              <div className="text-xs font-bold text-zinc-900">
+                填入火山方舟试穿 API Key（doubao-seedream-5-0-pro-260628）
               </div>
               <div className="rounded-lg bg-white p-2.5 text-[11px] leading-relaxed text-zinc-600">
                 <div>
@@ -1637,29 +1640,47 @@ export function TryOnWorkbench({
                 placeholder="粘贴你的试穿 API Key（仅当次内存转发，绝不落库）"
                 className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-900"
               />
-              <button
-                type="button"
-                disabled={isGenerating || !byokApiKey.trim()}
-                onClick={() => void submitTryOnRequest({ byokApiKey: byokApiKey.trim(), byokProvider })}
-                className="w-full rounded-xl bg-zinc-900 py-2 text-xs font-semibold text-white hover:bg-zinc-800 disabled:opacity-50"
-              >
-                {isGenerating ? '正在用个人 Key 生成...' : '使用此 API Key 继续试穿'}
-              </button>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={isGenerating || !byokApiKey.trim()}
+                  onClick={() =>
+                    void submitTryOnRequest({ byokApiKey: byokApiKey.trim(), byokProvider })
+                  }
+                  className="flex-1 rounded-xl bg-zinc-900 py-2 text-xs font-semibold text-white hover:bg-zinc-800 disabled:opacity-50"
+                >
+                  {isGenerating ? '正在用个人 Key 生成...' : '仅本次使用继续试穿'}
+                </button>
+                <button
+                  type="button"
+                  disabled={isGenerating || !byokApiKey.trim()}
+                  onClick={() => {
+                    const key = byokApiKey.trim();
+                    const saved = saveUserByokKey(userId, 'tryon', byokProvider, key);
+                    if (!saved.ok) {
+                      setErrorMessage(saved.message);
+                      return;
+                    }
+                    void submitTryOnRequest({ byokApiKey: key, byokProvider });
+                  }}
+                  className="flex-1 rounded-xl bg-orange-600 py-2 text-xs font-semibold text-white hover:bg-orange-700 disabled:opacity-50"
+                >
+                  保存到本机并继续试穿
+                </button>
+              </div>
             </div>
 
-            {/* Option 2: Local Fallback Preview */}
-            <div className="flex flex-col gap-2 rounded-xl border border-amber-200 bg-amber-50/70 p-4">
-              <div className="text-xs font-bold text-amber-950">② 暂不填 Key，使用本地兜底预览（完全免费）</div>
-              <p className="text-[11px] text-amber-800">
-                不调用任何后端或付费接口，直接在浏览器本地合成简易叠放图，并标注「{LOCAL_FALLBACK_WATERMARK_TEXT}」。
-              </p>
-              <button
-                type="button"
-                onClick={() => void handleLocalFallbackPreview()}
-                className="rounded-xl border border-amber-400 bg-white py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-200 bg-zinc-50 px-4 py-3 text-xs">
+              <span className="text-zinc-600">
+                想查看开通模型流程、如何充值余额或管理/删除已存密钥？
+              </span>
+              <Link
+                href="/keys"
+                onClick={() => setShowQuotaModal(false)}
+                className="font-semibold text-orange-700 underline"
               >
-                暂不填 Key，使用本地兜底预览
-              </button>
+                前往个人 API 密钥管理 →
+              </Link>
             </div>
 
             <div className="flex justify-end">
@@ -1777,6 +1798,12 @@ export function TryOnWorkbench({
           </div>
         </div>
       ) : null}
+      <ApiErrorDiagnosisModal
+        open={showErrorModal && Boolean(errorMessage)}
+        errorMessage={errorMessage ?? ''}
+        diagnosis={errorDiagnosis}
+        onClose={() => setShowErrorModal(false)}
+      />
     </section>
   );
 }

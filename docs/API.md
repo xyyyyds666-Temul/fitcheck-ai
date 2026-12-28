@@ -238,7 +238,7 @@
   - 每账户**每日 3 次免费试穿额度**（按北京时间 `Asia/Shanghai` 自然日重置），复用 `LiveUsageCounter` 单向哈希日维度计数键做单条条件 SQL 原子预扣，防止并发超扣与删号重注绕过。
   - 非 `mock` 且未传 `byokApiKey` 时，同步原子预扣全局 `DAILY_LIVE_TRYON_CAP`；达上限返回 `429 LIVE_TRYON_DAILY_CAP_REACHED`。
   - 明确未计费错误（缺 Key、鉴权失败、参数错、明确拒单/限流、连接失败）回滚预扣额度与全局槽位；超时或 HTTP 200 后解析失败属“计费不确定”，保守保留当日全局 `DAILY_LIVE_TRYON_CAP` 计数。
-  - 当日免费额度为 `0` 且无 `byokApiKey` 时返回 `402 DAILY_FREE_TRYON_CREDITS_EXHAUSTED`（前端弹出 BYOK 双选弹窗：① 填个人试穿 Key 继续 / ② 浏览器本地 Canvas 简易兜底预览）。
+  - 当日免费额度为 `0` 且无 `byokApiKey` 时返回 `402 DAILY_FREE_TRYON_CREDITS_EXHAUSTED`（前端若本机已保存个人试穿 Key 则自动带 Key 计费，否则弹出个人 Key 填写与 `/keys` 管理弹窗）。
 - **成功 `200`**（返回生成图片 Data URL 供浏览器直接写入本地 `IndexedDB`，服务端零落盘）：
   ```json
   {
