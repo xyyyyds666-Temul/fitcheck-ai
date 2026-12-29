@@ -2,8 +2,8 @@
 
 > **契约纪律**：
 > 1. 本文档是前后端与跨会话开发的唯一接口契约锚点（对应 [产品方案与技术架构.md](../产品方案与技术架构.md) 与 [schema.prisma](../prisma/schema.prisma)）。
-> 2. **已落地接口（Day 1~3 + `/api/health`）** 字段已按现有真实实现校准冻结，严禁私自改名或删除字段；如需向后兼容扩展字段，必须先更新本文档并经用户确认。
-> 3. **待落地接口（Day 4~6）** 在对应阶段施工前以此契约为准；若实现中发现需调整字段，必须先停下提出变更、更新本文档并获用户点头后再改代码。
+> 2. **已落地接口（Day 1~6 + `/api/health` + `/api/model-avatar`）** 字段已按现有真实实现校准冻结，严禁私自改名或删除字段；如需向后兼容扩展字段，必须先更新本文档并经用户确认。
+> 3. 任何后续新增或调整接口字段前，必须先停下提出变更、更新本文档并获用户点头后再改代码。
 
 ---
 
@@ -299,7 +299,7 @@
 
 ---
 
-## 六、试穿保存、跨平台 PK 与收藏反哺记忆接口（Day 6 待落地契约）
+## 六、试穿保存、跨平台 PK 与收藏反哺记忆接口（Day 6 已落地，契约冻结）
 
 ### `GET /api/looks?pkGroupName=<可选>&onlyFavorites=<true|false>`（需登录）
 - **成功 `200`**：`{ "looks": SerializedTryOnLook[] }`（仅含元数据与 `localImageKey`，前端凭 `localImageKey` 从本机 `IndexedDB` 读取成片渲染）。
@@ -345,3 +345,58 @@
   }
   ```
 - **错误**：`400`（`UNEXPECTED_FIELD` / `INVALID_LOOK_IDS` / `DUPLICATE_LOOK_IDS` / `INVALID_LOOK_COUNT` / `INVALID_JSON` / `READ_BODY_FAILED`）、`401`、`403`（CSRF）、`404 LOOK_NOT_FOUND`（含不存在或他人 `lookId`）、`413 PAYLOAD_TOO_LARGE`、`415 UNSUPPORTED_MEDIA_TYPE`、`429 TOO_MANY_REQUESTS`（同用户并发评估中）。
+
+---
+
+## 七、专属试衣模特生成接口（已落地，契约冻结）
+
+### `POST /api/model-avatar`（需登录，同源 JSON ≤ 10MB）
+- **用途**：基于用户本地上传的个人参考照片与基础身材参数，生成一张干净的全身标准专属试衣模特照（仅返回 Data URL 由浏览器存入本机 `IndexedDB`，服务端零落盘）。
+- **认证与 CSRF 防护**：
+  - 需通过 `requireApiUser` 校验 HttpOnly `fitcheck_session` Cookie（未登录返回 `401 UNAUTHORIZED`）。
+  - 调用 `verifySameOriginMutation(request, { requireJsonContentType: true })` 校验同源与 `application/json` 请求头（不通过返回 `403` / `415 UNSUPPORTED_MEDIA_TYPE`）。
+  - 调用 `readBoundedJsonBody(request, 10 * 1024 * 1024)` 限制 JSON 请求体 ≤ `10MB`（超限返回 `413 PAYLOAD_TOO_LARGE`）。
+- **请求体（严格白名单字段，未知字段返回 `400 UNEXPECTED_FIELD`）**：
+  ```json
+  {
+    "photoImageDataUrl": "data:image/jpeg;base64,... (必填，经 parseAndValidateImageDataUrl 校验)",
+    "heightCm": 165,
+    "weightKg": 52,
+    "bodyShape": "均衡身型 (可选，去首尾空格后截断至 24 字符)",
+    "byokApiKey": "可选，个人火山方舟 Key（8~256 位且无空白或控制字符，仅当次内存转发绝不落库）"
+  }
+  ```
+  - `heightCm` 若为有限数字，自动钳制至 `120..230`；否则视为 `null`。
+  - `weightKg` 若为有限数字，自动钳制至 `25..250`；否则视为 `null`。
+- **运行模式与密钥隔离**：
+  - **Mock 模式**：当 `TRYON_PROVIDER === "mock"` 且未提供 `byokApiKey` 时，直接返回内置 SVG 示意模特图（`provider: "mock"`、`model: "fitcheck-mock-avatar-v1"`、`usedByok: false`、`elapsedMs: 0`），不占额度、不锁并发。
+  - **火山方舟 Seedream 模式**：仅通过 `resolveTryOnApiKey('volcengine', rawByok)` 读取 `byokApiKey` 或独立的 `TRYON_VOLCENGINE_API_KEY`（**严禁复用识衣 Key**）；缺失时返回 `503 MISSING_TRYON_API_KEY`。上游请求 `https://ark.cn-beijing.volces.com/api/v3/images/generations`（默认模型 `doubao-seedream-5-0-pro-260628`，支持 `TRYON_VOLCENGINE_MODEL` 覆盖；分辨率取自 `TRYON_IMAGE_SIZE` 白名单，默认 `1024x1536`；超时取自 `TRYON_TIMEOUT_MS`，有效范围 `10000~180000ms`，越界或非法值回退默认 `90000ms`；返回 `b64_json` 或安全 HTTPS 图片 URL 且限制结果体积 ≤ `8MB`、禁止重定向并做魔数校验）。
+- **并发锁、额度与计费不确定回滚规则**（仅非 Mock 模式生效）：
+  - **并发锁**：调用 `tryAcquireUserGenerationLock('model-avatar', auth.user.id, timeoutMs + 15000)`；同一用户同时仅允许 1 个生成请求，冲突返回 `429 GENERATION_IN_FLIGHT`。
+  - **免费日额度（仅未传 `byokApiKey` 时校验预扣）**：
+    - 单账户每日免费上限 **5 次**（按 `Asia/Shanghai` 自然日重置，键为 `avatar:user:<sha256(email)[:32]>:<dayKey>`，超限返回 `429 DAILY_MODEL_AVATAR_LIMIT_REACHED`）。
+    - 全局共享 `DAILY_LIVE_TRYON_CAP` 保护上限（键为 `tryon:global:volcengine:<dayKey>`，超限返回 `429 LIVE_TRYON_DAILY_CAP_REACHED`）。
+  - **回滚规则**：
+    - 未进入计费不确定阶段时（缺 Key、HTTP `401`/`403`/`429`/其他非 2xx、请求发出前的网络错误），`finally` 自动回滚本次预扣的全局与单用户日额度槽位。
+    - 一旦上游返回 HTTP `200`（随后 JSON 解析或结果图拉取失败）或请求发生超时中止（`AbortError`），标记为 `billingUncertain = true`，**保守保留**已扣槽位防止重复刷费。
+- **成功 `200`**（`Cache-Control: no-store, max-age=0`）：
+  ```json
+  {
+    "ok": true,
+    "modelImageDataUrl": "data:image/svg+xml;base64,... | data:image/png;base64,...",
+    "provider": "mock | volcengine",
+    "model": "fitcheck-mock-avatar-v1 | doubao-seedream-5-0-pro-260628",
+    "usedByok": false,
+    "elapsedMs": 0
+  }
+  ```
+- **错误码清单**：
+  - `400`：`UNEXPECTED_FIELD`、`INVALID_BYOK_KEY`、`INVALID_IMAGE_DATA`、`INVALID_DATA_URL`、`UNSUPPORTED_IMAGE_MIME`、`CORRUPT_BASE64`、`IMAGE_TOO_SMALL`、`INVALID_IMAGE_MAGIC`、`IMAGE_MIME_MISMATCH`、`UNSAFE_IMAGE_DIMENSIONS`、`INVALID_JSON`、`INVALID_PAYLOAD`、`READ_BODY_FAILED`；
+  - `401`：`UNAUTHORIZED`（未登录）、`UPSTREAM_AUTH_FAILED`（火山方舟 Key 无效或未开通 Seedream）；
+  - `403`：CSRF 同源校验拒绝；
+  - `413`：`PAYLOAD_TOO_LARGE`（请求体超 10MB）、`IMAGE_TOO_LARGE`（单张图片超上限）；
+  - `415`：`UNSUPPORTED_MEDIA_TYPE`；
+  - `429`：`GENERATION_IN_FLIGHT`、`DAILY_MODEL_AVATAR_LIMIT_REACHED`、`LIVE_TRYON_DAILY_CAP_REACHED`、`UPSTREAM_RATE_LIMITED`；
+  - `502`：`UPSTREAM_HTTP_ERROR`、`UPSTREAM_PARSE_ERROR`、`UPSTREAM_NETWORK_ERROR`；
+  - `503`：`MISSING_TRYON_API_KEY`；
+  - `504`：`UPSTREAM_TIMEOUT`。

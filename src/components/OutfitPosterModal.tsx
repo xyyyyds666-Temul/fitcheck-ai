@@ -171,7 +171,7 @@ export function OutfitPosterModal({
       onClick={onClose}
     >
       <div
-        className="flex max-h-[94vh] w-full max-w-4xl flex-col overflow-y-auto rounded-3xl border border-zinc-200 bg-white shadow-xl md:flex-row md:overflow-hidden"
+        className="flex max-h-[92dvh] w-full max-w-4xl flex-col overflow-y-auto rounded-3xl border border-zinc-200 bg-white shadow-xl md:flex-row md:overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Left: Real <img> poster preview so iOS Safari / WeChat long-press always works */}
@@ -190,7 +190,7 @@ export function OutfitPosterModal({
         </div>
 
         {/* Right: Instant Color Sticker Controls + Save Button */}
-        <div className="flex w-full shrink-0 flex-col justify-between gap-5 border-t border-zinc-100 p-5 md:w-80 md:overflow-y-auto md:border-l md:border-t-0">
+        <div className="flex w-full shrink-0 flex-col justify-between gap-4 border-t border-zinc-100 p-4 sm:gap-5 sm:p-5 md:w-80 md:overflow-y-auto md:border-l md:border-t-0">
           <div className="space-y-5">
             <div className="flex items-start justify-between gap-2">
               <h3 className="text-lg font-bold text-zinc-900">穿搭海报</h3>

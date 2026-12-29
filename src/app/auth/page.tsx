@@ -77,17 +77,17 @@ export default function AuthPage() {
       </div>
 
       {/* Left-aligned editorial branding + compact login/register form (nudged higher per Image 4) */}
-      <div className="relative z-10 mx-auto flex min-h-[calc(100vh-112px)] max-w-6xl flex-col px-6 pb-10 pt-7 sm:px-10">
+      <div className="relative z-10 mx-auto flex min-h-[calc(100vh-112px)] max-w-6xl flex-col px-4 pb-8 pt-6 sm:px-10 sm:pb-10 sm:pt-7">
         <div className="font-serif text-xl font-bold tracking-tight text-zinc-900">
           FitCheck
         </div>
 
-        <div className="mt-8 w-full max-w-[400px] sm:mt-11">
-          <h1 className="whitespace-nowrap text-[26px] font-bold tracking-tight text-zinc-900 sm:text-[30px]">
+        <div className="mt-6 w-full max-w-[400px] sm:mt-11">
+          <h1 className="text-[22px] font-bold tracking-tight text-zinc-900 sm:whitespace-nowrap sm:text-[30px]">
             帮你找到属于你的穿搭风格
           </h1>
 
-          <section className="mt-6 rounded-2xl border border-zinc-200/90 bg-white/95 p-5 shadow-lg shadow-zinc-900/5 backdrop-blur-xs sm:p-6">
+          <section className="mt-5 rounded-2xl border border-zinc-200/90 bg-white/95 p-4 shadow-lg shadow-zinc-900/5 backdrop-blur-xs sm:mt-6 sm:p-6">
             {destroyedNotice ? (
               <div
                 role="status"
