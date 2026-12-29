@@ -44,8 +44,10 @@ import {
 import { PriorityRankingEditor } from './PriorityRankingEditor';
 import {
   DEFAULT_PRIORITY_RANKING,
+  type DimensionPreferences,
   type ScoreDimensionKey,
   isValidPriorityRanking,
+  normalizeLegacyPriorityRanking,
 } from '@/lib/scoring';
 
 interface ProfileMemoryClientProps {
@@ -233,12 +235,14 @@ export function ProfileMemoryClient({
     initialSnapshot.bodyProfile?.styleMemory.avoid ?? [],
   );
   const [priorityRanking, setPriorityRanking] = useState<ScoreDimensionKey[]>(() =>
-    isValidPriorityRanking(initialSnapshot.bodyProfile?.styleMemory.priorityRanking)
-      ? [...initialSnapshot.bodyProfile.styleMemory.priorityRanking]
-      : [...DEFAULT_PRIORITY_RANKING],
+    normalizeLegacyPriorityRanking(initialSnapshot.bodyProfile?.styleMemory.priorityRanking).ranking,
+  );
+  const [dimensionPreferences, setDimensionPreferences] = useState<DimensionPreferences>(
+    () => initialSnapshot.bodyProfile?.styleMemory.dimensionPreferences ?? {},
   );
   const [hasSavedRanking, setHasSavedRanking] = useState<boolean>(() =>
-    isValidPriorityRanking(initialSnapshot.bodyProfile?.styleMemory.priorityRanking),
+    normalizeLegacyPriorityRanking(initialSnapshot.bodyProfile?.styleMemory.priorityRanking)
+      .isPersonalized,
   );
   const [showAdvancedTags, setShowAdvancedTags] = useState(false);
   const [newLikedInput, setNewLikedInput] = useState('');
@@ -933,6 +937,7 @@ export function ProfileMemoryClient({
           presetAvatarId: manualPresetAvatarId,
           styleMemory: {
             priorityRanking,
+            dimensionPreferences,
             liked: likedTags,
             avoid: avoidTags,
           },
@@ -960,9 +965,17 @@ export function ProfileMemoryClient({
         setSkinTone(savedProfile.skinTone ?? '');
         setLikedTags(savedProfile.styleMemory.liked);
         setAvoidTags(savedProfile.styleMemory.avoid);
-        if (isValidPriorityRanking(savedProfile.styleMemory.priorityRanking)) {
-          setPriorityRanking([...savedProfile.styleMemory.priorityRanking]);
-          setHasSavedRanking(true);
+        if (savedProfile.styleMemory.priorityRanking) {
+          const normalized = normalizeLegacyPriorityRanking(
+            savedProfile.styleMemory.priorityRanking,
+          );
+          if (normalized.isPersonalized) {
+            setPriorityRanking(normalized.ranking);
+            setHasSavedRanking(true);
+          }
+        }
+        if (savedProfile.styleMemory.dimensionPreferences) {
+          setDimensionPreferences(savedProfile.styleMemory.dimensionPreferences);
         }
         // Preserve auto-follow mode (`null`) unless user explicitly locked a preset!
         setManualPresetAvatarId(
@@ -1523,6 +1536,8 @@ export function ProfileMemoryClient({
           <PriorityRankingEditor
             value={priorityRanking}
             onChange={setPriorityRanking}
+            preferences={dimensionPreferences}
+            onPreferencesChange={setDimensionPreferences}
             disabled={destroying}
             hasSavedRanking={hasSavedRanking}
             showStatusBadge

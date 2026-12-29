@@ -6,6 +6,22 @@ import { type ValidatedImagePayload, detectMimeFromMagicBytes } from './vlm-anal
 export const MOCK_TRYON_MODEL_ID = 'fitcheck-mock-tryon-v1';
 export const DEFAULT_DASHSCOPE_TRYON_MODEL = 'aitryon-plus';
 export const DEFAULT_VOLCENGINE_TRYON_MODEL = 'doubao-seedream-5-0-pro-260628';
+export const DEFAULT_VOLCENGINE_IMAGE_SIZE = '1024x1536';
+
+const ALLOWED_VOLCENGINE_IMAGE_SIZES = new Set([
+  '1024x1536',
+  '1024x1024',
+  '1536x2048',
+  '2K',
+]);
+
+export function resolveVolcengineImageSize(override?: string | null): string {
+  const raw = (override ?? process.env.TRYON_IMAGE_SIZE ?? '').trim();
+  if (raw && ALLOWED_VOLCENGINE_IMAGE_SIZES.has(raw)) {
+    return raw;
+  }
+  return DEFAULT_VOLCENGINE_IMAGE_SIZE;
+}
 
 const DASHSCOPE_TRYON_SYNTHESIS_URL =
   'https://dashscope.aliyuncs.com/api/v1/services/aigc/image2image/image-synthesis';
@@ -671,6 +687,7 @@ async function runVolcengineTryOn(
         model,
         prompt,
         image: referenceImages.length === 1 ? referenceImages[0] : referenceImages,
+        size: resolveVolcengineImageSize(),
         response_format: 'b64_json',
       }),
     },

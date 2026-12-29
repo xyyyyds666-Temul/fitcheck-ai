@@ -15,7 +15,14 @@ import {
 } from './looks-shared';
 import { ProfileValidationError, assertNoRawImagePayload } from './profile';
 import type { StyleMemory } from './profile-shared';
-import { isValidPriorityRanking, type ScoreDimensionKey } from './scoring';
+import {
+  type DimensionPreferences,
+  type ScoreDimensionKey,
+  isValidLegacyFiveRanking,
+  isValidPriorityRanking,
+  normalizeLegacyPriorityRanking,
+  sanitizeDimensionPreferences,
+} from './scoring';
 import { TRYON_SLOT_KEYS, type TryOnSlotKey } from './tryon-shared';
 
 export class LooksValidationError extends Error {
@@ -40,6 +47,7 @@ interface StoredStyleMemoryPayload {
   liked: string[];
   avoid: string[];
   priorityRanking?: ScoreDimensionKey[];
+  dimensionPreferences?: DimensionPreferences;
   presetLocked?: boolean;
 }
 
@@ -280,17 +288,20 @@ function parseStoredStyleMemoryPayload(rawJson: string | null | undefined): Stor
       liked?: unknown;
       avoid?: unknown;
       priorityRanking?: unknown;
+      dimensionPreferences?: unknown;
       presetLocked?: unknown;
     };
-    const priorityRanking: ScoreDimensionKey[] | undefined = isValidPriorityRanking(
-      parsed?.priorityRanking,
-    )
-      ? [...parsed.priorityRanking]
-      : undefined;
+    const priorityRanking: ScoreDimensionKey[] | undefined =
+      isValidPriorityRanking(parsed?.priorityRanking) ||
+      isValidLegacyFiveRanking(parsed?.priorityRanking)
+        ? normalizeLegacyPriorityRanking(parsed.priorityRanking).ranking
+        : undefined;
+    const dimensionPreferences = sanitizeDimensionPreferences(parsed?.dimensionPreferences);
     return {
       liked: cleanStyleTagList(parsed?.liked),
       avoid: cleanStyleTagList(parsed?.avoid),
       ...(priorityRanking ? { priorityRanking } : {}),
+      ...(dimensionPreferences ? { dimensionPreferences } : {}),
       presetLocked: parsed?.presetLocked === true,
     };
   } catch {
@@ -771,14 +782,20 @@ export async function updateUserLook(
                 liked: merged,
                 avoid: prevMemory.avoid,
                 ...(prevMemory.priorityRanking ? { priorityRanking: prevMemory.priorityRanking } : {}),
+                ...(prevMemory.dimensionPreferences
+                  ? { dimensionPreferences: prevMemory.dimensionPreferences }
+                  : {}),
               }
             : {
                 liked: prevMemory.liked,
                 avoid: merged,
                 ...(prevMemory.priorityRanking ? { priorityRanking: prevMemory.priorityRanking } : {}),
+                ...(prevMemory.dimensionPreferences
+                  ? { dimensionPreferences: prevMemory.dimensionPreferences }
+                  : {}),
               };
 
-        // Preserve `presetLocked` and `priorityRanking` when persisting updated style memory tags.
+        // Preserve `presetLocked`, `priorityRanking`, and `dimensionPreferences` when updating style tags.
         await tx.bodyProfile.update({
           where: { userId },
           data: {
@@ -786,6 +803,9 @@ export async function updateUserLook(
               liked: finalMemory.liked,
               avoid: finalMemory.avoid,
               ...(prevMemory.priorityRanking ? { priorityRanking: prevMemory.priorityRanking } : {}),
+              ...(prevMemory.dimensionPreferences
+                ? { dimensionPreferences: prevMemory.dimensionPreferences }
+                : {}),
               presetLocked: prevMemory.presetLocked === true,
             }),
           },

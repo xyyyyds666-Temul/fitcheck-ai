@@ -105,7 +105,7 @@
 ### `GET /api/profile`（需登录）
 - **成功 `200`**：`{ "snapshot": UserMemorySnapshot }`，其中：
   - `snapshot` 顶层字段为 `userId`、`username`、`email`、`privacyMode`、`freeTryOnCredits`、`bodyProfile`（未建档时为 `null`）、`wardrobeItems`；
-  - `styleMemory`（`{ "liked": string[], "avoid": string[], "priorityRanking"?: ("fabric"|"warmth"|"fit"|"appearance"|"value")[] }`，其中 `priorityRanking` 为 5 项不重复全排列，对应权重 `35%/25%/20%/12%/8%`；老数据缺省时服务端安全回退默认顺序）、`presetAvatarId`、`presetAvatarLocked` 位于 `snapshot.bodyProfile` 对象内部。
+  - `styleMemory`（`{ "liked": string[], "avoid": string[], "priorityRanking"?: ("fabric"|"warmth"|"fit"|"appearance"|"style"|"value")[], "dimensionPreferences"?: DimensionPreferences }`，其中 `priorityRanking` 为 6 项不重复全排列，对应权重 `30%/22%/18%/13%/10%/7%`；老数据 5 维排序会自动将 `style` 追加到第 6 位；`dimensionPreferences` 非风格字段服务端严格按白名单校验）、`presetAvatarId`、`presetAvatarLocked` 位于 `snapshot.bodyProfile` 对象内部。
 
 ### `PUT /api/profile`（需登录，同源 JSON ≤ 32KB）
 - **用途**：创建或更新 `BodyProfile`（`heightCm`、`weightKg` 必填；`chestCm`、`waistCm`、`hipCm`、`shoulderCm`、`bodyShape`、`skinTone`、`presetAvatarId`、`privacyMode`、`styleMemory` 选填；严禁包含任何原始图片字段）。
@@ -156,7 +156,7 @@
     "byokProvider": "zhipu | dashscope (可选，传此项必须同时提供有效 byokApiKey)"
   }
   ```
-- **成功 `200`**（保留 Day 3 既有全部必选字段，`dimensionChecks` / `proportionNote` / `wardrobeMatchSuggestions` / `styleMemoryHits` / `scoreBreakdown` 为 Day 4 起扩展可选字段；实模识衣会在 Prompt 中透传当前用户的身高、体重、身型、肤色、本次价格与最多 10 件衣橱单品颜色名称用于 5 维个性化打分，但不落盘或传输原图）：
+- **成功 `200`**（保留 Day 3 既有全部必选字段，`dimensionChecks` / `proportionNote` / `wardrobeMatchSuggestions` / `styleMemoryHits` / `scoreBreakdown` 为 Day 4 起扩展可选字段；实模识衣会在 Prompt 中透传当前用户的身高、体重、身型、肤色、本次价格、最多 10 件衣橱单品颜色名称与 `dimensionPreferences` 用于 6 维个性化打分，但不落盘或传输原图）：
   ```json
   {
     "ok": true,

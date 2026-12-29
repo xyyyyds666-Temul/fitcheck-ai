@@ -1857,7 +1857,7 @@ export function StudioWorkbench({
               step="any"
               value={analyzePriceInput}
               onChange={(e) => setAnalyzePriceInput(e.target.value)}
-              placeholder="建议填写以评估性价比（留空则按其余4项计分）"
+              placeholder="建议填写以评估性价比（留空则按其余5项计分）"
               className="min-w-0 flex-1 bg-transparent text-[11px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none"
             />
           </div>
@@ -1933,19 +1933,21 @@ export function StudioWorkbench({
                   onClick={() => setShowScoreBreakdown((prev) => !prev)}
                   className="flex w-full items-center justify-between text-[11px] font-bold text-zinc-800"
                 >
-                  <span>5 维权重明细与加减分理由</span>
+                  <span>
+                    {activeAnalysis.fitReport.scoreBreakdown.items.length} 维权重明细与加减分理由
+                  </span>
                   <span className="text-[10px] font-medium text-zinc-500">
                     {showScoreBreakdown ? '收起' : '展开'}
                   </span>
                 </button>
                 {activeAnalysis.fitReport.scoreBreakdown.priceOmitted ? (
                   <p className="mt-1 rounded-md bg-amber-50 px-2 py-1 text-[10px] text-amber-800">
-                    本次未填价格，已将「价格/实用性」权重按比例分摊给其余 4 项重算总分
+                    本次未填价格，已将「价格/实用性」权重按比例分摊给其余 {Math.max(1, activeAnalysis.fitReport.scoreBreakdown.items.length - 1)} 项重算总分
                   </p>
                 ) : null}
                 {!activeAnalysis.fitReport.scoreBreakdown.isPersonalizedRanking ? (
                   <p className="mt-1 rounded-md bg-zinc-100 px-2 py-1 text-[10px] text-zinc-600">
-                    当前使用默认权重排序 · 可前往「个人记忆库」自定义 5 维优先级
+                    当前使用默认权重排序 · 可前往「个人记忆库」自定义 6 维优先级与风格偏好
                   </p>
                 ) : null}
                 {showScoreBreakdown ? (

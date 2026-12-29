@@ -1,6 +1,7 @@
 import type { WardrobeCategory } from './profile-shared';
 import type { GarmentSizeRow, ParsedGarmentSpecs } from './providers/vlm-analyzer';
 import {
+  type DimensionPreferences,
   type DimensionRawScoreMap,
   SCORE_DIMENSION_KEYS,
   type ScoreBreakdown,
@@ -44,6 +45,7 @@ export interface FitStyleMemory {
   liked: string[];
   avoid: string[];
   priorityRanking?: ScoreDimensionKey[];
+  dimensionPreferences?: DimensionPreferences;
 }
 
 export interface FitBodyProfileInput {
@@ -985,6 +987,8 @@ function buildHeuristicDimensionScores(
     .join(' ')
     .toLowerCase();
 
+  const prefs = bodyProfile?.styleMemory?.dimensionPreferences;
+
   // 1. Fabric (comfort & care)
   let fabricScore = 70;
   const fabricPros: string[] = [];
@@ -998,6 +1002,24 @@ function buildHeuristicDimensionScores(
   if (naturalMatch) {
     fabricScore += 16;
     fabricPros.push(`含「${naturalMatch[1]}」成分，贴身亲肤透气性较好`);
+  }
+  if (prefs?.fabricMaterials?.length) {
+    const hitMat = prefs.fabricMaterials.find(mat => {
+      if (mat === '纯棉') {
+        const hasCottonComp = specs.fabricComposition.some(
+          f => f.material.includes('棉') && !f.material.includes('涤') && (f.percentage === null || f.percentage >= 50),
+        );
+        return hasCottonComp || fabricText.includes('纯棉') || fabricText.includes('全棉');
+      }
+      return mat.split('/').some(token => token && fabricText.includes(token.toLowerCase()));
+    });
+    if (hitMat) {
+      fabricScore += 10;
+      fabricPros.push(`命中你偏爱的面料「${hitMat}」`);
+    } else if (specs.fabricComposition.length > 0) {
+      fabricScore -= 6;
+      fabricCons.push(`未命中你偏爱的面料（${prefs.fabricMaterials.slice(0, 2).join('、')}）`);
+    }
   }
   if (fabricText.includes('垂') || fabricText.includes('抗皱') || fabricText.includes('挺括')) {
     fabricScore += 7;
@@ -1031,6 +1053,28 @@ function buildHeuristicDimensionScores(
     warmthScore += 6;
     warmthPros.push('外套结构具备外层防风叠穿优势');
   }
+  if (prefs?.warmthPreference) {
+    if (prefs.warmthPreference === '加厚抗寒') {
+      if (warmthScore >= 80) {
+        warmthScore += 8;
+        warmthPros.push('契合你「加厚抗寒」的保暖偏好');
+      } else if (warmthScore < 60) {
+        warmthScore -= 10;
+        warmthCons.push('偏轻薄，低于你「加厚抗寒」的保暖预期');
+      }
+    } else if (prefs.warmthPreference === '轻薄透气') {
+      if (warmthScore <= 55) {
+        warmthScore = 82;
+        warmthPros.push('轻薄透气属性契合你的穿着偏好');
+      } else if (warmthScore >= 85) {
+        warmthScore -= 12;
+        warmthCons.push('厚重保暖款，与你「轻薄透气」偏好相反');
+      }
+    } else if (prefs.warmthPreference === '四季适中' && warmthScore >= 65 && warmthScore <= 80) {
+      warmthScore += 8;
+      warmthPros.push('适中厚薄，契合你「四季适中」偏好');
+    }
+  }
   if (warmthPros.length === 0 && warmthCons.length === 0) {
     warmthPros.push('常规四季过渡厚薄，按场景叠穿即可');
   }
@@ -1062,6 +1106,26 @@ function buildHeuristicDimensionScores(
     fitScore -= 14;
     fitCons.push('触发身型避雷提醒，上身有显壮/压个子风险');
   }
+  if (prefs?.fitPreference) {
+    const wantsLoose = /宽松|oversize/i.test(prefs.fitPreference);
+    const wantsSlim = /修身/.test(prefs.fitPreference);
+    if (wantsLoose && (specs.silhouette === 'loose' || specs.silhouette === 'oversized')) {
+      fitScore += 10;
+      fitPros.push(`契合你「${prefs.fitPreference}」的版型偏好`);
+    } else if (wantsLoose && specs.silhouette === 'slim') {
+      fitScore -= 10;
+      fitCons.push(`偏修身剪裁，与你「${prefs.fitPreference}」偏好不符`);
+    } else if (wantsSlim && specs.silhouette === 'slim') {
+      fitScore += 10;
+      fitPros.push(`契合你「${prefs.fitPreference}」的修身偏好`);
+    } else if (wantsSlim && (specs.silhouette === 'loose' || specs.silhouette === 'oversized')) {
+      fitScore -= 10;
+      fitCons.push(`偏宽松版型，与你「${prefs.fitPreference}」偏好不符`);
+    } else if (prefs.fitPreference === '合身利落' && specs.silhouette === 'regular') {
+      fitScore += 8;
+      fitPros.push('常规合身剪裁，符合你的版型偏好');
+    }
+  }
   if (fitPros.length === 0 && fitScore >= 65) fitPros.push('版型基础耐穿，日常容错度尚可');
 
   // 4. Appearance (color / style / skinTone / wardrobe harmony)
@@ -1084,7 +1148,67 @@ function buildHeuristicDimensionScores(
     appearanceScore += 8;
     appearancePros.push(`清爽冷中性色衬托你的「${skin}」，显白干净`);
   }
+  if (prefs?.colorTones?.length) {
+    const color = specs.primaryColor;
+    const hitTone = prefs.colorTones.find(tone => {
+      if (tone === '黑白灰中性色') return /(黑|白|灰|炭|银)/.test(color);
+      if (tone === '大地暖色调') return /(米|杏|驼|棕|卡其|焦糖|燕麦|奶|褐|棕)/.test(color);
+      if (tone === '清爽冷色调') return /(蓝|藏青|靛|绿|紫|冰|灰)/.test(color);
+      if (tone === '低饱和莫兰迪') return /(雾|烟|豆沙|莫兰迪|灰粉|灰绿|米灰|浅)/.test(color);
+      if (tone === '多巴胺亮色') return /(红|黄|橙|亮|粉|桃|玫|电光|翠|宝蓝)/.test(color);
+      return false;
+    });
+    if (hitTone) {
+      appearanceScore += 10;
+      appearancePros.push(`命中你偏爱的「${hitTone}」`);
+    } else {
+      appearanceScore -= 6;
+      appearanceCons.push(`主色「${color}」不在你偏爱的色调内`);
+    }
+  }
   if (appearancePros.length === 0) appearancePros.push(`主色「${specs.primaryColor}」辨识度适中`);
+
+  // 5. Personal Style (vibe & occasion)
+  let styleScore = 70;
+  const stylePros: string[] = [];
+  const styleCons: string[] = [];
+  const fullGarmentText = [
+    specs.garmentName,
+    specs.subCategory,
+    specs.silhouette,
+    specs.fabricFeelSummary,
+    ...specs.craftHighlights,
+  ]
+    .join(' ')
+    .toLowerCase();
+  if (prefs?.styleTags?.length) {
+    const hitStyle = prefs.styleTags.find(tag => {
+      if (fullGarmentText.includes(tag.toLowerCase())) return true;
+      if (/韩系/.test(tag)) return /(针织|温柔|米|杏|奶|开衫|宽松|直筒|百褶)/.test(fullGarmentText);
+      if (/美式/.test(tag)) return /(牛仔|卫衣|棒球|格子|工装|复古|夹克|oversized)/.test(fullGarmentText);
+      if (/港风/.test(tag)) return /(复古|西装|牛仔|廓形|衬衣|衬衫|红|黑)/.test(fullGarmentText);
+      if (/新中式|中式/.test(tag)) return /(盘扣|立领|国风|真丝|提花|刺绣|亚麻|新中式)/.test(fullGarmentText);
+      if (/亚裔|abg/i.test(tag)) return /(修身|短款|cropped|slim|吊带|包臀|高腰)/.test(fullGarmentText);
+      if (/千禧|y2k/i.test(tag)) return /(短款|低腰|印花|拉链|金属|亮|修身)/.test(fullGarmentText);
+      if (/森系|文艺/.test(tag)) return /(棉|亚麻|宽松|格纹|碎花|长裙|燕麦|卡其)/.test(fullGarmentText);
+      if (/运动/.test(tag)) return /(运动|卫衣|卫裤|速干|冲锋衣|连帽|抓绒|尼龙)/.test(fullGarmentText);
+      if (/职场|通勤/.test(tag)) return /(西装|风衣|衬衫|大衣|直筒|阔腿|挺括|垂感|利落)/.test(fullGarmentText);
+      if (/极简/.test(tag)) return /(纯色|基础|利落|黑|白|灰|米|驼|垂感)/.test(fullGarmentText);
+      if (/法式/.test(tag)) return /(方领|v领|碎花|茶歇|针织|温柔|泡泡袖)/.test(fullGarmentText);
+      if (/学院/.test(tag)) return /(针织|格纹|百褶|毛衣|马甲|衬衫|polo)/.test(fullGarmentText);
+      if (/街头|工装/.test(tag)) return /(工装|阔腿|oversized|牛仔|夹克|连帽|多口袋)/.test(fullGarmentText);
+      return false;
+    });
+    if (hitStyle) {
+      styleScore = 88;
+      stylePros.push(`气质契合你偏好的「${hitStyle}」风格`);
+    } else {
+      styleScore = 58;
+      styleCons.push(`未明显命中你偏好的风格（${prefs.styleTags.slice(0, 2).join('、')}）`);
+    }
+  } else {
+    stylePros.push('未设定具体风格标签，按日常百搭度中性打分');
+  }
 
   // 5. Value (price / practicality)
   let valueScore = 68;
@@ -1109,6 +1233,36 @@ function buildHeuristicDimensionScores(
       valueScore = 52 + qualityBoost;
       valueCons.push(`¥${priceCny} 单价较高，建议确认衣橱高频搭配率后再入手`);
     }
+    if (prefs?.budgetRange) {
+      if (prefs.budgetRange === '百元平价（≤199）') {
+        if (priceCny <= 199) {
+          valueScore += 10;
+          valuePros.push('符合你「百元平价」的心理价位');
+        } else {
+          valueScore -= 14;
+          valueCons.push(`¥${priceCny} 超出你设定的「百元平价（≤199）」预算`);
+        }
+      } else if (prefs.budgetRange === '主流性价比（200~499）') {
+        if (priceCny >= 150 && priceCny <= 499) {
+          valueScore += 8;
+          valuePros.push('落在你「主流性价比（200~499）」预算内');
+        } else if (priceCny > 499) {
+          valueScore -= 12;
+          valueCons.push(`¥${priceCny} 超出你设定的「200~499」预算`);
+        }
+      } else if (prefs.budgetRange === '轻奢品质（500~999）') {
+        if (priceCny <= 999) {
+          valueScore += 8;
+          valuePros.push('落在你「轻奢品质（500~999）」预算内');
+        } else {
+          valueScore -= 10;
+          valueCons.push(`¥${priceCny} 超出你设定的「500~999」预算`);
+        }
+      } else if (prefs.budgetRange === '不设预算上限') {
+        valueScore = Math.max(valueScore, 76);
+        valuePros.push('你已设定「不设预算上限」，更看重品质与喜欢程度');
+      }
+    }
   } else {
     valueCons.push('本次未填写价格，暂不计入最终加权分');
   }
@@ -1122,6 +1276,7 @@ function buildHeuristicDimensionScores(
       pros: appearancePros,
       cons: appearanceCons,
     },
+    style: { score: clampScore(styleScore), pros: stylePros, cons: styleCons },
     value: { score: clampScore(valueScore), pros: valuePros, cons: valueCons },
   };
 }

@@ -306,6 +306,14 @@ export function diagnoseTryOnError(
   ) {
     return API_ERROR_DIAGNOSIS_LIST[0];
   }
+  if (key.includes('GENERATION_IN_FLIGHT')) {
+    return {
+      code: 'GENERATION_IN_FLIGHT',
+      title: '当前已有生成任务在进行中',
+      reason: '同一账号同一时间仅允许 1 个进行中的生图请求，防止重复点击或并发触发多余扣费。',
+      fix: '请等待当前图片生成完成后再发起下一次请求。',
+    };
+  }
   if (key.includes('RATE_LIMITED') || key.includes('429') || status === 429) {
     return API_ERROR_DIAGNOSIS_LIST[3];
   }

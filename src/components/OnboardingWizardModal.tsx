@@ -10,7 +10,11 @@ import {
 import { saveLocalAvatar } from '@/lib/idb-media';
 import { processLocalAvatarImage } from '@/lib/image-privacy';
 import { BODY_SHAPE_OPTIONS } from '@/lib/profile-shared';
-import { DEFAULT_PRIORITY_RANKING, type ScoreDimensionKey } from '@/lib/scoring';
+import {
+  DEFAULT_PRIORITY_RANKING,
+  type DimensionPreferences,
+  type ScoreDimensionKey,
+} from '@/lib/scoring';
 import { PriorityRankingEditor } from './PriorityRankingEditor';
 
 interface OnboardingWizardModalProps {
@@ -82,6 +86,7 @@ export function OnboardingWizardModal({
   const [priorityRanking, setPriorityRanking] = useState<ScoreDimensionKey[]>([
     ...DEFAULT_PRIORITY_RANKING,
   ]);
+  const [dimensionPreferences, setDimensionPreferences] = useState<DimensionPreferences>({});
   const [savingProfile, setSavingProfile] = useState(false);
 
   // Step 3: Exclusive try-on model generation via Volcengine (default)
@@ -89,6 +94,7 @@ export function OnboardingWizardModal({
   const [progress, setProgress] = useState(12);
   const [generatedModelUrl, setGeneratedModelUrl] = useState<string | null>(null);
   const [generatedProvider, setGeneratedProvider] = useState<string | null>(null);
+  const [generatedElapsedMs, setGeneratedElapsedMs] = useState<number | null>(null);
   const [stepError, setStepError] = useState<string | null>(null);
   const [errorDiagnosis, setErrorDiagnosis] = useState<ErrorDiagnosisItem | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -138,7 +144,7 @@ export function OnboardingWizardModal({
     try {
       const processed = await processLocalAvatarImage(file, {
         mode: 'L3_FULL_LOCAL',
-        maxDimension: 1280,
+        maxDimension: 1024,
       });
       const dataUrl = await blobToDataUrl(processed.blob);
       setPhotoDataUrl(dataUrl);
@@ -214,6 +220,7 @@ export function OnboardingWizardModal({
           privacyMode: 'L3_FULL_LOCAL',
           styleMemory: {
             priorityRanking,
+            dimensionPreferences,
             liked: [],
             avoid: [],
           },
@@ -281,6 +288,7 @@ export function OnboardingWizardModal({
         message?: string;
         modelImageDataUrl?: string;
         provider?: string;
+        elapsedMs?: number;
       };
       if (!res.ok || !data.ok || !data.modelImageDataUrl) {
         setStepError(
@@ -302,6 +310,7 @@ export function OnboardingWizardModal({
       setProgress(100);
       setGeneratedModelUrl(data.modelImageDataUrl);
       setGeneratedProvider(data.provider === 'mock' ? 'Mock 演示模特' : '火山方舟 Seedream 5.0 Pro');
+      setGeneratedElapsedMs(typeof data.elapsedMs === 'number' ? data.elapsedMs : null);
     } catch (err) {
       if (dismissedRef.current || (err instanceof Error && err.name === 'AbortError')) return;
       setStepError('网络异常，专属模特生成未完成。你可以重试或先使用上传原图。');
@@ -619,6 +628,8 @@ export function OnboardingWizardModal({
               <PriorityRankingEditor
                 value={priorityRanking}
                 onChange={setPriorityRanking}
+                preferences={dimensionPreferences}
+                onPreferencesChange={setDimensionPreferences}
                 disabled={savingProfile}
               />
             </div>
@@ -636,7 +647,7 @@ export function OnboardingWizardModal({
                 </h2>
                 <p className="mt-1 text-xs text-zinc-500">
                   {generatedModelUrl
-                    ? `由 ${generatedProvider} 生成，已自动存入「身材与衣橱记忆」与本机浏览器（后续可随时更换）`
+                    ? `由 ${generatedProvider} 生成${generatedElapsedMs !== null ? `（耗时 ${(generatedElapsedMs / 1000).toFixed(1)}s）` : ''}，已自动存入「身材与衣橱记忆」与本机浏览器（后续可随时更换）`
                     : generating
                       ? '默认调用火山方舟 Seedream 5.0 Pro 生成，通常需要几秒到十几秒'
                       : '可重试生成，或先用你上传的原图作为默认试衣形象'}

@@ -7,7 +7,9 @@ import {
   TryOnProviderError,
   resolveTryOnApiKey,
   resolveTryOnTimeoutMs,
+  resolveVolcengineImageSize,
 } from '@/lib/providers/tryon-provider';
+import { tryAcquireUserGenerationLock } from '@/lib/inflight-lock';
 import {
   VlmAnalyzerError,
   detectMimeFromMagicBytes,
@@ -219,6 +221,7 @@ export async function POST(request: Request) {
         provider: 'mock',
         model: 'fitcheck-mock-avatar-v1',
         usedByok: false,
+        elapsedMs: 0,
       },
       { status: 200, headers: NO_STORE_HEADERS },
     );
@@ -236,6 +239,22 @@ export async function POST(request: Request) {
     );
   }
 
+  const timeoutMs = resolveTryOnTimeoutMs();
+  const inflightLock = tryAcquireUserGenerationLock('model-avatar', auth.user.id, timeoutMs + 15_000);
+  if (!inflightLock) {
+    return NextResponse.json(
+      {
+        error: 'GENERATION_IN_FLIGHT',
+        message: '你当前有一张专属模特正在生成中，请等待完成后再试。',
+      },
+      { status: 429, headers: NO_STORE_HEADERS },
+    );
+  }
+
+  let reservedUser = false;
+  let reservedGlobal = false;
+  let billingUncertain = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
   const dayKey = formatShanghaiDayKey();
   const userDigest = createHash('sha256')
     .update(`fitcheck:avatar:email:${auth.user.email.trim().toLowerCase()}`, 'utf8')
@@ -243,51 +262,46 @@ export async function POST(request: Request) {
     .slice(0, 32);
   const userScopeKey = `avatar:user:${userDigest}:${dayKey}`;
   const globalCapKey = `tryon:global:volcengine:${dayKey}`;
+  const startedAt = Date.now();
 
-  let reservedUser = false;
-  let reservedGlobal = false;
-  let billingUncertain = false;
-
-  if (!rawByok) {
-    reservedUser = await tryAcquireSlot(userScopeKey, PER_USER_DAILY_MODEL_AVATAR_LIMIT);
-    if (!reservedUser) {
-      return NextResponse.json(
-        {
-          error: 'DAILY_MODEL_AVATAR_LIMIT_REACHED',
-          message: `今日专属模特免费生成次数已达上限（${PER_USER_DAILY_MODEL_AVATAR_LIMIT} 次/日），可前往「个人 API 密钥」配置火山方舟 Key 后继续或先使用上传原图。`,
-        },
-        { status: 429, headers: NO_STORE_HEADERS },
-      );
-    }
-
-    reservedGlobal = await tryAcquireSlot(globalCapKey, getDailyLiveTryOnCap());
-    if (!reservedGlobal) {
-      await releaseSlot(userScopeKey).catch(() => {});
-      return NextResponse.json(
-        {
-          error: 'LIVE_TRYON_DAILY_CAP_REACHED',
-          message: '平台今日公共生图次数已达保护上限，请在「个人 API 密钥」配置火山方舟 Key 或先使用上传原图。',
-        },
-        { status: 429, headers: NO_STORE_HEADERS },
-      );
-    }
-  }
-
-  const model = process.env.TRYON_VOLCENGINE_MODEL?.trim() || DEFAULT_VOLCENGINE_TRYON_MODEL;
-  const timeoutMs = resolveTryOnTimeoutMs();
-  const profileDesc = [
-    heightCm ? `身高约${heightCm}cm` : '',
-    weightKg ? `体重约${weightKg}kg` : '',
-    bodyShape ? `${bodyShape}身材特征` : '',
-  ]
-    .filter(Boolean)
-    .join('，');
-
-  const prompt = `图1是用户的个人参考照片。请生成一张用于虚拟试衣的干净全身标准模特照：严格保留图1人物的面部特征、发型与真实自然肤色，${profileDesc ? `符合${profileDesc}，` : ''}穿着极简修身的浅灰/米白色基础打底上衣与长裤，正面自然站立，双臂轻垂，背景为纯净柔和的浅米灰摄影棚背景，光影均匀真实，不要过度美颜瘦身。`;
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
+    if (!rawByok) {
+      reservedUser = await tryAcquireSlot(userScopeKey, PER_USER_DAILY_MODEL_AVATAR_LIMIT);
+      if (!reservedUser) {
+        return NextResponse.json(
+          {
+            error: 'DAILY_MODEL_AVATAR_LIMIT_REACHED',
+            message: `今日专属模特免费生成次数已达上限（${PER_USER_DAILY_MODEL_AVATAR_LIMIT} 次/日），可前往「个人 API 密钥」配置火山方舟 Key 后继续或先使用上传原图。`,
+          },
+          { status: 429, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      reservedGlobal = await tryAcquireSlot(globalCapKey, getDailyLiveTryOnCap());
+      if (!reservedGlobal) {
+        return NextResponse.json(
+          {
+            error: 'LIVE_TRYON_DAILY_CAP_REACHED',
+            message: '平台今日公共生图次数已达保护上限，请在「个人 API 密钥」配置火山方舟 Key 或先使用上传原图。',
+          },
+          { status: 429, headers: NO_STORE_HEADERS },
+        );
+      }
+    }
+
+    const model = process.env.TRYON_VOLCENGINE_MODEL?.trim() || DEFAULT_VOLCENGINE_TRYON_MODEL;
+    const profileDesc = [
+      heightCm ? `身高约${heightCm}cm` : '',
+      weightKg ? `体重约${weightKg}kg` : '',
+      bodyShape ? `${bodyShape}身材特征` : '',
+    ]
+      .filter(Boolean)
+      .join('，');
+
+    const prompt = `图1是用户的个人参考照片。请生成一张用于虚拟试衣的干净全身标准模特照：严格保留图1人物的面部特征、发型与真实自然肤色，${profileDesc ? `符合${profileDesc}，` : ''}穿着极简修身的浅灰/米白色基础打底上衣与长裤，正面自然站立，双臂轻垂，背景为纯净柔和的浅米灰摄影棚背景，光影均匀真实，不要过度美颜瘦身。`;
+
+    const controller = new AbortController();
+    timer = setTimeout(() => controller.abort(), timeoutMs);
     const upstreamRes = await fetch(VOLCENGINE_IMAGE_GENERATION_URL, {
       method: 'POST',
       headers: {
@@ -298,6 +312,7 @@ export async function POST(request: Request) {
         model,
         prompt,
         image: validatedPhoto.canonicalDataUrl,
+        size: resolveVolcengineImageSize(),
         response_format: 'b64_json',
       }),
       signal: controller.signal,
@@ -347,6 +362,7 @@ export async function POST(request: Request) {
               provider: 'volcengine',
               model,
               usedByok: Boolean(rawByok),
+              elapsedMs: Math.max(0, Date.now() - startedAt),
             },
             { status: 200, headers: NO_STORE_HEADERS },
           );
@@ -364,6 +380,7 @@ export async function POST(request: Request) {
             provider: 'volcengine',
             model,
             usedByok: Boolean(rawByok),
+            elapsedMs: Math.max(0, Date.now() - startedAt),
           },
           { status: 200, headers: NO_STORE_HEADERS },
         );
@@ -393,7 +410,8 @@ export async function POST(request: Request) {
       { status: isAbort ? 504 : 502, headers: NO_STORE_HEADERS },
     );
   } finally {
-    clearTimeout(timer);
+    if (timer) clearTimeout(timer);
+    inflightLock.release();
     if (!billingUncertain) {
       if (reservedGlobal) await releaseSlot(globalCapKey).catch(() => {});
       if (reservedUser) await releaseSlot(userScopeKey).catch(() => {});
