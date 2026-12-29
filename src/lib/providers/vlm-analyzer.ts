@@ -164,7 +164,7 @@ export function resolveSizeChartImages(input: VlmAnalyzeInput): ValidatedImagePa
   return input.sizeChartImage ? [input.sizeChartImage] : [];
 }
 
-function detectMimeFromMagicBytes(bytes: Uint8Array): AllowedVlmImageMime | null {
+export function detectMimeFromMagicBytes(bytes: Uint8Array): AllowedVlmImageMime | null {
   if (
     bytes.length >= 8 &&
     bytes[0] === 0x89 &&

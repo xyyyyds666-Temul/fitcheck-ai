@@ -41,10 +41,9 @@ import {
   WARDROBE_CATEGORY_LABELS,
   type WardrobeCategory,
 } from '@/lib/profile-shared';
+import { PriorityRankingEditor } from './PriorityRankingEditor';
 import {
   DEFAULT_PRIORITY_RANKING,
-  RANK_WEIGHT_LADDER,
-  SCORE_DIMENSION_META,
   type ScoreDimensionKey,
   isValidPriorityRanking,
 } from '@/lib/scoring';
@@ -242,18 +241,6 @@ export function ProfileMemoryClient({
     isValidPriorityRanking(initialSnapshot.bodyProfile?.styleMemory.priorityRanking),
   );
   const [showAdvancedTags, setShowAdvancedTags] = useState(false);
-
-  function movePriorityItem(index: number, delta: -1 | 1) {
-    setPriorityRanking(prev => {
-      const target = index + delta;
-      if (target < 0 || target >= prev.length) return prev;
-      const next = [...prev];
-      const temp = next[index]!;
-      next[index] = next[target]!;
-      next[target] = temp;
-      return next;
-    });
-  }
   const [newLikedInput, setNewLikedInput] = useState('');
   const [newAvoidInput, setNewAvoidInput] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
@@ -1533,71 +1520,13 @@ export function ProfileMemoryClient({
           </div>
 
           {/* Personalized 5-Dimension Priority Ranking (Required) */}
-          <div className="space-y-3 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-4">
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-bold text-zinc-900">
-                  买前评分权重排序 <span className="text-xs font-semibold text-orange-600">（必选）</span>
-                </h3>
-                <p className="mt-0.5 text-[11px] text-zinc-600">
-                  按你买衣服时最在意的顺序排好这 5 项，系统会按名次自动映射权重（35% / 25% / 20% / 12% / 8%）为你个性化打分
-                </p>
-              </div>
-              {!hasSavedRanking ? (
-                <span className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-[11px] font-medium text-amber-800">
-                  待保存个性化排序（当前为默认顺序）
-                </span>
-              ) : (
-                <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-medium text-emerald-800">
-                  已启用个性化权重
-                </span>
-              )}
-            </div>
-
-            <ol className="space-y-2" aria-label="评分指标优先级排序">
-              {priorityRanking.map((key, idx) => {
-                const meta = SCORE_DIMENSION_META[key];
-                const weightPct = RANK_WEIGHT_LADDER[idx] ?? 0;
-                return (
-                  <li
-                    key={key}
-                    className="flex items-center gap-3 rounded-xl border border-zinc-200 bg-white px-3 py-2.5 shadow-xs"
-                  >
-                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-xs font-bold text-white">
-                      {idx + 1}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div className="text-xs font-bold text-zinc-900">{meta.label}</div>
-                      <div className="truncate text-[11px] text-zinc-500">{meta.description}</div>
-                    </div>
-                    <span className="shrink-0 rounded-full bg-orange-50 px-2.5 py-0.5 text-xs font-bold text-orange-700">
-                      {weightPct}%
-                    </span>
-                    <div className="flex shrink-0 items-center gap-1">
-                      <button
-                        type="button"
-                        disabled={destroying || idx === 0}
-                        onClick={() => movePriorityItem(idx, -1)}
-                        aria-label={`将「${meta.label}」上移`}
-                        className="rounded-lg border border-zinc-300 bg-white px-2 py-1 text-xs font-semibold text-zinc-700 hover:bg-zinc-100 disabled:opacity-30"
-                      >
-                        ↑
-                      </button>
-                      <button
-                        type="button"
-                        disabled={destroying || idx === priorityRanking.length - 1}
-                        onClick={() => movePriorityItem(idx, 1)}
-                        aria-label={`将「${meta.label}」下移`}
-                        className="rounded-lg border border-zinc-300 bg-white px-2 py-1 text-xs font-semibold text-zinc-700 hover:bg-zinc-100 disabled:opacity-30"
-                      >
-                        ↓
-                      </button>
-                    </div>
-                  </li>
-                );
-              })}
-            </ol>
-          </div>
+          <PriorityRankingEditor
+            value={priorityRanking}
+            onChange={setPriorityRanking}
+            disabled={destroying}
+            hasSavedRanking={hasSavedRanking}
+            showStatusBadge
+          />
 
           {/* Collapsible Optional Advanced Preference & Avoidance Tags */}
           <div className="rounded-2xl border border-zinc-200 bg-zinc-50/40">

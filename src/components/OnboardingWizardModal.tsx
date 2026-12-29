@@ -10,6 +10,8 @@ import {
 import { saveLocalAvatar } from '@/lib/idb-media';
 import { processLocalAvatarImage } from '@/lib/image-privacy';
 import { BODY_SHAPE_OPTIONS } from '@/lib/profile-shared';
+import { DEFAULT_PRIORITY_RANKING, type ScoreDimensionKey } from '@/lib/scoring';
+import { PriorityRankingEditor } from './PriorityRankingEditor';
 
 interface OnboardingWizardModalProps {
   userId: string;
@@ -54,7 +56,7 @@ export function OnboardingWizardModal({
 }: OnboardingWizardModalProps) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
-  const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
 
   // Step 1: Uploaded local reference photo (IndexedDB only, never stored on server)
   const [photoDataUrl, setPhotoDataUrl] = useState<string | null>(null);
@@ -77,6 +79,9 @@ export function OnboardingWizardModal({
   const [hipCm, setHipCm] = useState('');
   const [shoulderCm, setShoulderCm] = useState('');
   const [bodyShape, setBodyShape] = useState('');
+  const [priorityRanking, setPriorityRanking] = useState<ScoreDimensionKey[]>([
+    ...DEFAULT_PRIORITY_RANKING,
+  ]);
   const [savingProfile, setSavingProfile] = useState(false);
 
   // Step 3: Exclusive try-on model generation via Volcengine (default)
@@ -161,6 +166,22 @@ export function OnboardingWizardModal({
     void ingestPhotoFile(file);
   }
 
+  function validateBodyMeasurements(): { height: number; weight: number } | null {
+    const parsedHeight = Number(heightInput.trim());
+    const parsedWeight = Number(weightInput.trim());
+    if (!Number.isFinite(parsedHeight) || parsedHeight < 120 || parsedHeight > 230) {
+      setStepError('请输入有效的身高（120 ~ 230 cm）。');
+      return null;
+    }
+    if (!Number.isFinite(parsedWeight) || parsedWeight < 25 || parsedWeight > 250) {
+      setStepError('请输入有效的体重（25 ~ 250 kg）。');
+      return null;
+    }
+    setHeightCm(parsedHeight);
+    setWeightKg(parsedWeight);
+    return { height: parsedHeight, weight: parsedWeight };
+  }
+
   async function saveProfileAndGenerateModel() {
     if (!photoDataUrl || !photoBlob) {
       setStepError('请先在第 1 步上传一张个人照片。');
@@ -168,36 +189,34 @@ export function OnboardingWizardModal({
       return;
     }
 
-    const parsedHeight = Number(heightInput.trim());
-    const parsedWeight = Number(weightInput.trim());
-    if (!Number.isFinite(parsedHeight) || parsedHeight < 120 || parsedHeight > 230) {
-      setStepError('请输入有效的身高（120 ~ 230 cm）。');
+    const validated = validateBodyMeasurements();
+    if (!validated) {
+      setStep(2);
       return;
     }
-    if (!Number.isFinite(parsedWeight) || parsedWeight < 25 || parsedWeight > 250) {
-      setStepError('请输入有效的体重（25 ~ 250 kg）。');
-      return;
-    }
-    setHeightCm(parsedHeight);
-    setWeightKg(parsedWeight);
 
     setStepError(null);
     setErrorDiagnosis(null);
     setSavingProfile(true);
     try {
-      // Persist body measurements as long-term memory in /profile (BodyProfile)
+      // Persist body measurements & personalized 5-dim priority ranking to BodyProfile
       const profileRes = await fetch('/api/profile', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          heightCm,
-          weightKg,
+          heightCm: validated.height,
+          weightKg: validated.weight,
           chestCm: chestCm.trim() ? Number(chestCm.trim()) : null,
           waistCm: waistCm.trim() ? Number(waistCm.trim()) : null,
           hipCm: hipCm.trim() ? Number(hipCm.trim()) : null,
           shoulderCm: shoulderCm.trim() ? Number(shoulderCm.trim()) : null,
           bodyShape: bodyShape.trim() || null,
           privacyMode: 'L3_FULL_LOCAL',
+          styleMemory: {
+            priorityRanking,
+            liked: [],
+            avoid: [],
+          },
         }),
       });
       const profileJson = (await profileRes.json().catch(() => ({}))) as {
@@ -224,13 +243,15 @@ export function OnboardingWizardModal({
       setSavingProfile(false);
     }
 
-    // Move to Step 3 and call Volcengine (default) to generate the exclusive try-on model
-    setStep(3);
-    await triggerModelGeneration();
+    // Move to Step 4 and call Volcengine (default) to generate the exclusive try-on model
+    setStep(4);
+    await triggerModelGeneration(validated);
   }
 
-  async function triggerModelGeneration() {
+  async function triggerModelGeneration(override?: { height: number; weight: number }) {
     if (!photoDataUrl) return;
+    const effectiveHeight = override?.height ?? heightCm;
+    const effectiveWeight = override?.weight ?? weightKg;
     setStepError(null);
     setErrorDiagnosis(null);
     setGenerating(true);
@@ -246,8 +267,8 @@ export function OnboardingWizardModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           photoImageDataUrl: photoDataUrl,
-          heightCm,
-          weightKg,
+          heightCm: effectiveHeight,
+          weightKg: effectiveWeight,
           bodyShape: bodyShape.trim() || null,
           ...(savedTryOn ? { byokApiKey: savedTryOn.apiKey } : {}),
         }),
@@ -323,21 +344,22 @@ export function OnboardingWizardModal({
             </span>
           </div>
           <p className="mt-1 text-[11px] text-zinc-500">
-            欢迎你，{username}！只需 3 步建立长期身材记忆与专属试衣模特（原图仅存本机浏览器）
+            欢迎你，{username}！只需 4 步建立长期身材记忆、个性化评分权重与专属试衣模特（原图仅存本机浏览器）
           </p>
 
-          <div className="mt-5 flex items-center justify-center gap-3 text-xs sm:gap-5">
+          <div className="mt-5 flex items-center justify-center gap-2 text-xs sm:gap-4">
             {(
               [
                 { num: 1, label: '上传照片' },
                 { num: 2, label: '身材数据' },
-                { num: 3, label: '生成模特' },
+                { num: 3, label: '评分权重' },
+                { num: 4, label: '生成模特' },
               ] as const
             ).map((item, idx) => {
               const isDone = step > item.num;
               const isCurrent = step === item.num;
               return (
-                <div key={item.num} className="flex items-center gap-2">
+                <div key={item.num} className="flex items-center gap-1.5 sm:gap-2">
                   <span
                     className={`flex h-6 w-6 items-center justify-center rounded-full text-[11px] font-bold transition ${
                       isDone
@@ -356,7 +378,7 @@ export function OnboardingWizardModal({
                   >
                     {item.label}
                   </span>
-                  {idx < 2 ? <span className="ml-1 hidden h-px w-6 bg-zinc-200 sm:inline-block" /> : null}
+                  {idx < 3 ? <span className="ml-0.5 hidden h-px w-5 bg-zinc-200 sm:inline-block" /> : null}
                 </div>
               );
             })}
@@ -587,6 +609,22 @@ export function OnboardingWizardModal({
           ) : null}
 
           {step === 3 ? (
+            <div className="space-y-4">
+              <div className="text-center">
+                <h2 className="text-lg font-bold text-zinc-900">排序你的买前评分权重</h2>
+                <p className="mt-1 text-xs text-zinc-500">
+                  不同人买衣服在意点不同，排好顺序后 AI 会按你的权重打分；后续可在「身材与衣橱记忆」中随时修改
+                </p>
+              </div>
+              <PriorityRankingEditor
+                value={priorityRanking}
+                onChange={setPriorityRanking}
+                disabled={savingProfile}
+              />
+            </div>
+          ) : null}
+
+          {step === 4 ? (
             <div className="space-y-5 py-2 text-center">
               <div>
                 <h2 className="text-lg font-bold text-zinc-900">
@@ -675,6 +713,21 @@ export function OnboardingWizardModal({
               </button>
             ) : null}
 
+            {step === 3 ? (
+              <button
+                type="button"
+                disabled={savingProfile}
+                onClick={() => {
+                  setStepError(null);
+                  setErrorDiagnosis(null);
+                  setStep(2);
+                }}
+                className="rounded-xl border border-zinc-300 bg-white px-4 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
+              >
+                上一步
+              </button>
+            ) : null}
+
             {step === 1 ? (
               <button
                 type="button"
@@ -693,15 +746,31 @@ export function OnboardingWizardModal({
             {step === 2 ? (
               <button
                 type="button"
+                onClick={() => {
+                  setStepError(null);
+                  setErrorDiagnosis(null);
+                  if (validateBodyMeasurements()) {
+                    setStep(3);
+                  }
+                }}
+                className="rounded-xl bg-zinc-900 px-5 py-2 text-xs font-semibold text-white hover:bg-zinc-800"
+              >
+                下一步
+              </button>
+            ) : null}
+
+            {step === 3 ? (
+              <button
+                type="button"
                 disabled={savingProfile}
                 onClick={() => void saveProfileAndGenerateModel()}
                 className="rounded-xl bg-zinc-900 px-5 py-2 text-xs font-semibold text-white hover:bg-zinc-800 disabled:opacity-40"
               >
-                {savingProfile ? '正在保存身材数据...' : '生成我的专属模特'}
+                {savingProfile ? '正在保存档案...' : '生成我的专属模特'}
               </button>
             ) : null}
 
-            {step === 3 && !generating && !generatedModelUrl ? (
+            {step === 4 && !generating && !generatedModelUrl ? (
               <>
                 <button
                   type="button"
@@ -720,7 +789,7 @@ export function OnboardingWizardModal({
               </>
             ) : null}
 
-            {step === 3 && generatedModelUrl ? (
+            {step === 4 && generatedModelUrl ? (
               <button
                 type="button"
                 onClick={handleFinishOnboarding}

@@ -8,7 +8,11 @@ import {
   resolveTryOnApiKey,
   resolveTryOnTimeoutMs,
 } from '@/lib/providers/tryon-provider';
-import { VlmAnalyzerError, parseAndValidateImageDataUrl } from '@/lib/providers/vlm-analyzer';
+import {
+  VlmAnalyzerError,
+  detectMimeFromMagicBytes,
+  parseAndValidateImageDataUrl,
+} from '@/lib/providers/vlm-analyzer';
 import {
   formatShanghaiDayKey,
   getDailyLiveTryOnCap,
@@ -19,7 +23,13 @@ import { readBoundedJsonBody, verifySameOriginMutation } from '@/lib/security';
 const MAX_MODEL_AVATAR_JSON_BYTES = 10 * 1024 * 1024;
 const MAX_RESULT_IMAGE_BYTES = 8 * 1024 * 1024;
 const PER_USER_DAILY_MODEL_AVATAR_LIMIT = 5;
-const ALLOWED_RESULT_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+const ALLOWED_RESULT_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/webp',
+  'application/octet-stream',
+]);
 const VOLCENGINE_IMAGE_GENERATION_URL =
   'https://ark.cn-beijing.volces.com/api/v3/images/generations';
 
@@ -115,7 +125,9 @@ async function fetchUpstreamImageSafely(
 
   const buf = Buffer.from(await imgRes.arrayBuffer());
   if (buf.byteLength === 0 || buf.byteLength > MAX_RESULT_IMAGE_BYTES) return null;
-  return `data:${mime};base64,${buf.toString('base64')}`;
+  const detectedMime = detectMimeFromMagicBytes(buf);
+  if (!detectedMime) return null;
+  return `data:${detectedMime};base64,${buf.toString('base64')}`;
 }
 
 export async function POST(request: Request) {
@@ -325,16 +337,20 @@ export async function POST(request: Request) {
         /^[A-Za-z0-9+/=]+$/.test(cleanedB64) &&
         Math.floor((cleanedB64.length * 3) / 4) <= MAX_RESULT_IMAGE_BYTES
       ) {
-        return NextResponse.json(
-          {
-            ok: true,
-            modelImageDataUrl: `data:image/png;base64,${cleanedB64}`,
-            provider: 'volcengine',
-            model,
-            usedByok: Boolean(rawByok),
-          },
-          { status: 200, headers: NO_STORE_HEADERS },
-        );
+        const rawBytes = Buffer.from(cleanedB64, 'base64');
+        const detectedMime = detectMimeFromMagicBytes(rawBytes);
+        if (rawBytes.byteLength > 0 && detectedMime) {
+          return NextResponse.json(
+            {
+              ok: true,
+              modelImageDataUrl: `data:${detectedMime};base64,${cleanedB64}`,
+              provider: 'volcengine',
+              model,
+              usedByok: Boolean(rawByok),
+            },
+            { status: 200, headers: NO_STORE_HEADERS },
+          );
+        }
       }
     }
 

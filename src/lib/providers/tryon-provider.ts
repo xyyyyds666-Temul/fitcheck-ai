@@ -1,7 +1,7 @@
 import { getPresetAvatarById } from '../preset-avatars';
 import { type TryOnProviderKind, parseTryOnProviderEnv } from '../quota';
 import type { TryOnAvatarSource, TryOnSlotKey } from '../tryon-shared';
-import type { ValidatedImagePayload } from './vlm-analyzer';
+import { type ValidatedImagePayload, detectMimeFromMagicBytes } from './vlm-analyzer';
 
 export const MOCK_TRYON_MODEL_ID = 'fitcheck-mock-tryon-v1';
 export const DEFAULT_DASHSCOPE_TRYON_MODEL = 'aitryon-plus';
@@ -303,11 +303,17 @@ function mapUpstreamHttpFailure(status: number, contextLabel: string): TryOnProv
   );
 }
 
-const ALLOWED_RESULT_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+const ALLOWED_RESULT_IMAGE_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/webp',
+  'application/octet-stream',
+]);
 const BASE64_DATA_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 
 function assertValidResultDataUrl(dataUrl: string): string {
-  const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=\s]+)$/i.exec(dataUrl);
+  const match = /^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=\s]+)$/i.exec(dataUrl);
   if (!match) {
     throw new TryOnProviderError(
       'UPSTREAM_PARSE_ERROR',
@@ -316,7 +322,6 @@ function assertValidResultDataUrl(dataUrl: string): string {
       { isClearlyUnbilled: false },
     );
   }
-  const mime = match[1].toLowerCase();
   const compactB64 = match[2].replace(/\s+/g, '');
   if (!BASE64_DATA_RE.test(compactB64)) {
     throw new TryOnProviderError(
@@ -335,7 +340,16 @@ function assertValidResultDataUrl(dataUrl: string): string {
       { isClearlyUnbilled: false },
     );
   }
-  return `data:${mime};base64,${compactB64}`;
+  const detectedMime = detectMimeFromMagicBytes(decodedBytes);
+  if (!detectedMime) {
+    throw new TryOnProviderError(
+      'UPSTREAM_PARSE_ERROR',
+      '试穿模型返回的图片文件头格式不受支持。',
+      502,
+      { isClearlyUnbilled: false },
+    );
+  }
+  return `data:${detectedMime};base64,${compactB64}`;
 }
 
 async function fetchImageUrlAsDataUrl(
@@ -399,7 +413,16 @@ async function fetchImageUrlAsDataUrl(
         { isClearlyUnbilled: false },
       );
     }
-    return `data:${contentType};base64,${Buffer.from(arr).toString('base64')}`;
+    const detectedMime = detectMimeFromMagicBytes(arr);
+    if (!detectedMime) {
+      throw new TryOnProviderError(
+        'UPSTREAM_PARSE_ERROR',
+        '试穿结果图文件头格式不受支持。',
+        502,
+        { isClearlyUnbilled: false },
+      );
+    }
+    return `data:${detectedMime};base64,${Buffer.from(arr).toString('base64')}`;
   } catch (err) {
     if (err instanceof TryOnProviderError) throw err;
     throw new TryOnProviderError(
@@ -664,7 +687,18 @@ async function runVolcengineTryOn(
   };
   const first = bodyObj.data?.[0];
   if (first?.b64_json && typeof first.b64_json === 'string') {
-    return assertValidResultDataUrl(`data:image/png;base64,${first.b64_json}`);
+    const cleanedB64 = first.b64_json.replace(/\s+/g, '');
+    const rawBytes = Buffer.from(cleanedB64, 'base64');
+    const detectedMime = detectMimeFromMagicBytes(rawBytes);
+    if (!detectedMime) {
+      throw new TryOnProviderError(
+        'UPSTREAM_PARSE_ERROR',
+        '火山方舟返回的图片格式不受支持，计费状态不确定。',
+        502,
+        { isClearlyUnbilled: false },
+      );
+    }
+    return assertValidResultDataUrl(`data:${detectedMime};base64,${cleanedB64}`);
   }
   if (first?.url && typeof first.url === 'string') {
     return fetchImageUrlAsDataUrl(first.url, timeoutMs, fetchImpl);
