@@ -17,16 +17,20 @@ import {
   sanitizeDimensionPreferences,
 } from './scoring';
 import {
+  MAX_OUTFIT_EXTRA_IMAGES,
   MAX_SIZE_CHART_IMAGES,
+  type OutfitHarmonyReport,
   type ParsedGarmentSpecs,
   VLM_SPECS_PARSER_VERSION,
   VlmAnalyzerError,
   analyzeGarmentWithVlm,
   assertVlmApiKeyPresent,
   computeCompositeAnalysisSha256,
+  evaluateWithFashionDirector,
   parseAndValidateImageDataUrl,
   resolveConfiguredVlmModel,
   resolveConfiguredVlmProvider,
+  sanitizeOutfitHarmony,
   sanitizeParsedGarmentSpecs,
   sha256Hex,
 } from './providers/vlm-analyzer';
@@ -59,10 +63,12 @@ export interface AnalyzeGarmentOptions {
   db?: PrismaClient;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  directorTimeoutMs?: number;
 }
 
 const ALLOWED_ANALYZE_KEYS = new Set([
   'garmentImageDataUrl',
+  'outfitImageDataUrls',
   'sizeChartImageDataUrl',
   'sizeChartImageDataUrls',
   'platformTag',
@@ -372,6 +378,16 @@ function safeParseStoredFitReport(
         Array.isArray((parsed.scoreBreakdown as ScoreBreakdown).items)
           ? { scoreBreakdown: parsed.scoreBreakdown as ScoreBreakdown }
           : {}),
+        ...(typeof parsed.directorVerdict === 'string' && parsed.directorVerdict
+          ? { directorVerdict: parsed.directorVerdict }
+          : {}),
+        ...(typeof parsed.upgradeTip === 'string' && parsed.upgradeTip
+          ? { upgradeTip: parsed.upgradeTip }
+          : {}),
+        ...(sanitizeOutfitHarmony(parsed.outfitHarmony)
+          ? { outfitHarmony: sanitizeOutfitHarmony(parsed.outfitHarmony) }
+          : {}),
+        ...(parsed.directorDegraded === true ? { directorDegraded: true } : {}),
       };
     }
   } catch {
@@ -706,6 +722,32 @@ export async function analyzeGarmentForUser(
     ),
   );
 
+  // Optional extra outfit slot images (up to 3; combined with primary garment <= 4 total).
+  const rawOutfitUrls: unknown[] = [];
+  if (payload.outfitImageDataUrls !== undefined && payload.outfitImageDataUrls !== null) {
+    if (!Array.isArray(payload.outfitImageDataUrls)) {
+      throw new VlmAnalyzerError(
+        'INVALID_OUTFIT_IMAGE_LIST',
+        '整套搭配截图列表格式无效，请重新选择槽位单品',
+        400,
+      );
+    }
+    for (const item of payload.outfitImageDataUrls) {
+      if (item === null || item === '') continue;
+      rawOutfitUrls.push(item);
+    }
+  }
+  if (rawOutfitUrls.length > MAX_OUTFIT_EXTRA_IMAGES) {
+    throw new VlmAnalyzerError(
+      'TOO_MANY_OUTFIT_IMAGES',
+      `整套点评最多支持主单品 + ${MAX_OUTFIT_EXTRA_IMAGES} 件搭配单品（合计 4 张图）`,
+      400,
+    );
+  }
+  const outfitImages = rawOutfitUrls.map((url, idx) =>
+    parseAndValidateImageDataUrl(url, `第 ${idx + 2} 件搭配单品图`),
+  );
+
   const platformTag = normalizePlatformTag(payload.platformTag);
   const priceCny = normalizePriceCny(payload.priceCny);
   const clientHintColor = normalizeClientHintColor(payload.clientHintColor);
@@ -715,10 +757,20 @@ export async function analyzeGarmentForUser(
     payload.byokProvider,
   );
 
-  const compositeSha256 = computeCompositeAnalysisSha256(
+  // Keep single-garment SHA-256 100% backward compatible; mix sorted extra outfit hashes for sets.
+  const baseCompositeSha256 = computeCompositeAnalysisSha256(
     garmentImage.sha256,
     sizeChartImages.map(img => img.sha256),
   );
+  const compositeSha256 =
+    outfitImages.length > 0
+      ? sha256Hex(
+          `${baseCompositeSha256}:outfit:${outfitImages
+            .map(img => img.sha256)
+            .sort()
+            .join(':')}`,
+        )
+      : baseCompositeSha256;
 
   const db = options.db ?? getPrismaClient();
 
@@ -746,12 +798,20 @@ export async function analyzeGarmentForUser(
       const fitCtx = await loadUserFitContext(db, userId);
       const effectivePrice = priceCny !== undefined ? priceCny : existing.priceCny;
       const priceChanged = effectivePrice !== existing.priceCny;
-      const { fitReport: freshFitReport, wardrobeScore: freshWardrobeScore } = evaluateGarmentFit(
+      const { fitReport: evaluatedReport, wardrobeScore: freshWardrobeScore } = evaluateGarmentFit(
         cachedSpecs,
         fitCtx.bodyProfile,
         fitCtx.wardrobeItems,
         { priceCny: effectivePrice, forceHeuristicValue: priceChanged },
       );
+      const prevReport = safeParseStoredFitReport(existing.fitReportJson, cachedSpecs);
+      const freshFitReport = {
+        ...evaluatedReport,
+        ...(prevReport.directorVerdict ? { directorVerdict: prevReport.directorVerdict } : {}),
+        ...(prevReport.upgradeTip ? { upgradeTip: prevReport.upgradeTip } : {}),
+        ...(prevReport.outfitHarmony ? { outfitHarmony: prevReport.outfitHarmony } : {}),
+        ...(prevReport.directorDegraded ? { directorDegraded: true } : {}),
+      };
       const freshFitReportJson = JSON.stringify(freshFitReport);
 
       const updatePatch: {
@@ -809,7 +869,17 @@ export async function analyzeGarmentForUser(
 
   const fitCtx = await loadUserFitContext(db, userId);
   const resolvedPrice = priceCny !== undefined ? priceCny : (existing?.priceCny ?? null);
+  const scoringContext = {
+    priceCny: resolvedPrice,
+    heightCm: fitCtx.bodyProfile?.heightCm ?? null,
+    weightKg: fitCtx.bodyProfile?.weightKg ?? null,
+    bodyShape: fitCtx.bodyProfile?.bodyShape ?? null,
+    skinTone: fitCtx.bodyProfile?.skinTone ?? null,
+    wardrobeSummary: fitCtx.wardrobeItems.map(item => `${item.color}${item.name}`),
+    dimensionPreferences: fitCtx.bodyProfile?.styleMemory?.dimensionPreferences ?? null,
+  };
 
+  // Stage 1: Objective extraction & OCR (temperature: 0.1).
   let parsedSpecs: ParsedGarmentSpecs;
   try {
     parsedSpecs = await analyzeGarmentWithVlm({
@@ -817,21 +887,14 @@ export async function analyzeGarmentForUser(
       sizeChartImage: sizeChartImages[0] ?? null,
       sizeChartImages,
       clientHintColor,
-      scoringContext: {
-        priceCny: resolvedPrice,
-        heightCm: fitCtx.bodyProfile?.heightCm ?? null,
-        weightKg: fitCtx.bodyProfile?.weightKg ?? null,
-        bodyShape: fitCtx.bodyProfile?.bodyShape ?? null,
-        skinTone: fitCtx.bodyProfile?.skinTone ?? null,
-        wardrobeSummary: fitCtx.wardrobeItems.map(item => `${item.color}${item.name}`),
-        dimensionPreferences: fitCtx.bodyProfile?.styleMemory?.dimensionPreferences ?? null,
-      },
+      scoringContext,
       provider: effectiveProvider,
       byokApiKey,
       fetchImpl: options.fetchImpl,
       timeoutMs: options.timeoutMs,
     });
     if (reservation) {
+      // Both stages share 1 single DAILY_LIVE_VLM_CAP slot. Once Stage 1 succeeds, keep it consumed.
       await reservation.markConfirmedSuccess();
     }
   } catch (err) {
@@ -845,12 +908,49 @@ export async function analyzeGarmentForUser(
     throw err;
   }
 
-  const { fitReport, wardrobeScore } = evaluateGarmentFit(
+  // Stage 2: Fashion Director scoring & critique (temperature: 0.65).
+  // Failure degrades gracefully to Stage 1 specs + deterministic size + heuristic 6-dim scores.
+  let directorVerdict: string | null = null;
+  let upgradeTip: string | null = null;
+  let outfitHarmony: OutfitHarmonyReport | null = null;
+  let directorDegraded = false;
+  try {
+    const directorResult = await evaluateWithFashionDirector({
+      garmentImage,
+      outfitImages,
+      specs: parsedSpecs,
+      scoringContext,
+      provider: effectiveProvider,
+      byokApiKey,
+      fetchImpl: options.fetchImpl,
+      timeoutMs: options.directorTimeoutMs ?? 20_000,
+    });
+    if (directorResult.dimensionScores) {
+      parsedSpecs = {
+        ...parsedSpecs,
+        dimensionScores: directorResult.dimensionScores,
+      };
+    }
+    directorVerdict = directorResult.directorVerdict;
+    upgradeTip = directorResult.upgradeTip;
+    outfitHarmony = directorResult.outfitHarmony;
+  } catch {
+    directorDegraded = true;
+  }
+
+  const { fitReport: baseFitReport, wardrobeScore } = evaluateGarmentFit(
     parsedSpecs,
     fitCtx.bodyProfile,
     fitCtx.wardrobeItems,
     { priceCny: resolvedPrice },
   );
+  const fitReport = {
+    ...baseFitReport,
+    ...(directorVerdict ? { directorVerdict } : {}),
+    ...(upgradeTip ? { upgradeTip } : {}),
+    ...(outfitHarmony ? { outfitHarmony } : {}),
+    ...(directorDegraded ? { directorDegraded: true } : {}),
+  };
 
   let saved: GarmentAnalysis;
   try {
@@ -930,12 +1030,20 @@ export async function listUserGarmentAnalyses(
   ]);
   return rows.map(row => {
     const serialized = serializeGarmentAnalysis(row);
-    const { fitReport, wardrobeScore } = evaluateGarmentFit(
+    const { fitReport: evaluatedReport, wardrobeScore } = evaluateGarmentFit(
       serialized.parsedSpecs,
       fitCtx.bodyProfile,
       fitCtx.wardrobeItems,
       { priceCny: row.priceCny },
     );
+    const prevReport = serialized.fitReport;
+    const fitReport = {
+      ...evaluatedReport,
+      ...(prevReport.directorVerdict ? { directorVerdict: prevReport.directorVerdict } : {}),
+      ...(prevReport.upgradeTip ? { upgradeTip: prevReport.upgradeTip } : {}),
+      ...(prevReport.outfitHarmony ? { outfitHarmony: prevReport.outfitHarmony } : {}),
+      ...(prevReport.directorDegraded ? { directorDegraded: true } : {}),
+    };
     return {
       ...serialized,
       fitReport,

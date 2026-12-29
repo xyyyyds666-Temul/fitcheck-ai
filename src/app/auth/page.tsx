@@ -143,7 +143,7 @@ export default function AuthPage() {
                     value={username}
                     onChange={e => setUsername(e.target.value)}
                     placeholder="例如：穿搭小能手"
-                    className="w-full rounded-xl border border-zinc-300 bg-white px-3.5 py-2.5 text-sm outline-none transition focus:border-zinc-900"
+                    className="w-full rounded-xl border border-zinc-300 bg-white px-3.5 py-2.5 text-sm outline-none transition focus:border-[#5c7da8]"
                   />
                 </div>
               ) : (
@@ -158,7 +158,7 @@ export default function AuthPage() {
                     value={identifier}
                     onChange={e => setIdentifier(e.target.value)}
                     placeholder="输入注册时的用户名"
-                    className="w-full rounded-xl border border-zinc-300 bg-white px-3.5 py-2.5 text-sm outline-none transition focus:border-zinc-900"
+                    className="w-full rounded-xl border border-zinc-300 bg-white px-3.5 py-2.5 text-sm outline-none transition focus:border-[#5c7da8]"
                   />
                 </div>
               )}
@@ -176,7 +176,7 @@ export default function AuthPage() {
                   value={password}
                   onChange={e => setPassword(e.target.value)}
                   placeholder="请输入至少 8 位密码"
-                  className="w-full rounded-xl border border-zinc-300 bg-white px-3.5 py-2.5 text-sm outline-none transition focus:border-zinc-900"
+                  className="w-full rounded-xl border border-zinc-300 bg-white px-3.5 py-2.5 text-sm outline-none transition focus:border-[#5c7da8]"
                 />
               </div>
 
@@ -192,7 +192,7 @@ export default function AuthPage() {
               <button
                 type="submit"
                 disabled={submitting}
-                className="w-full rounded-full bg-zinc-900 py-2.5 text-sm font-semibold text-white transition hover:bg-zinc-800 disabled:opacity-50"
+                className="w-full rounded-full bg-[#5c7da8] py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-[#4b6a94] disabled:opacity-50"
               >
                 {submitLabel}
               </button>

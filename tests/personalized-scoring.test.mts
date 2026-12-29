@@ -70,8 +70,8 @@ function makeSpecsWithDimensionScores(
       value: { score: 50, pros: [], cons: ['单价偏高'] },
     },
     analyzerMeta: {
-      provider: 'mock',
-      model: 'fitcheck-mock-vlm-v2',
+      provider: 'zhipu',
+      model: 'glm-4v-flash',
       parserVersion: VLM_SPECS_PARSER_VERSION,
       analyzedAt: '2026-12-28T00:00:00.000Z',
     },

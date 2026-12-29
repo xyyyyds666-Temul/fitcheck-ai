@@ -1,5 +1,9 @@
 import type { WardrobeCategory } from './profile-shared';
-import type { GarmentSizeRow, ParsedGarmentSpecs } from './providers/vlm-analyzer';
+import type {
+  GarmentSizeRow,
+  OutfitHarmonyReport,
+  ParsedGarmentSpecs,
+} from './providers/vlm-analyzer';
 import {
   type DimensionPreferences,
   type DimensionRawScoreMap,
@@ -39,6 +43,10 @@ export interface EvaluatedFitReport {
   wardrobeMatchSuggestions: string[];
   styleMemoryHits: string[];
   scoreBreakdown?: ScoreBreakdown;
+  directorVerdict?: string | null;
+  upgradeTip?: string | null;
+  outfitHarmony?: OutfitHarmonyReport | null;
+  directorDegraded?: boolean;
 }
 
 export interface FitStyleMemory {
@@ -1347,14 +1355,22 @@ export function evaluateGarmentFit(
     normalizedPrice,
   );
 
-  // Merge live VLM 5-dimension scores over deterministic heuristics when available.
+  // Merge Stage 2 Fashion Director 6-dimension scores over deterministic heuristics when available.
   // When price changed on a cached record or price is omitted, always recompute `value` deterministically.
+  // In mock mode, keep `appearance` responsive to live wardrobe updates on cache hits.
   const mergedDimensionScores = {} as DimensionRawScoreMap;
+  const isMockSpecs = specs.analyzerMeta.provider === 'mock';
   for (const key of SCORE_DIMENSION_KEYS) {
     const vlmEntry = specs.dimensionScores?.[key];
     const shouldUseHeuristicForValue =
       key === 'value' && (options?.forceHeuristicValue === true || normalizedPrice === null);
-    if (!shouldUseHeuristicForValue && vlmEntry && Number.isFinite(vlmEntry.score)) {
+    const shouldUseHeuristicForAppearance = key === 'appearance' && isMockSpecs;
+    if (
+      !shouldUseHeuristicForValue &&
+      !shouldUseHeuristicForAppearance &&
+      vlmEntry &&
+      Number.isFinite(vlmEntry.score)
+    ) {
       mergedDimensionScores[key] = {
         score: clampScore(vlmEntry.score),
         pros: vlmEntry.pros.length > 0 ? vlmEntry.pros : heuristicScores[key].pros,

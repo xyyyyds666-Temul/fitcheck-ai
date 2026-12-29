@@ -380,7 +380,7 @@ export function CompareBoardClient({ userId, initialLooks }: CompareBoardClientP
               type="button"
               disabled={selectedLooks.length < MIN_PK_SELECTION}
               onClick={() => setShowPkPanel((prev) => !prev)}
-              className="rounded-xl bg-zinc-900 px-4 py-2 text-xs font-semibold text-white transition hover:bg-zinc-800 disabled:cursor-not-allowed disabled:bg-zinc-300"
+              className="rounded-xl bg-[#5c7da8] px-4 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-[#4b6a94] disabled:cursor-not-allowed disabled:bg-[#c6d3e4]"
             >
               {showPkPanel
                 ? '收起同屏 PK 面板'
@@ -439,7 +439,7 @@ export function CompareBoardClient({ userId, initialLooks }: CompareBoardClientP
 
       {/* Side-by-side PK Panel */}
       {showPkPanel && selectedLooks.length >= MIN_PK_SELECTION ? (
-        <section className="rounded-2xl border-2 border-zinc-900 bg-white p-5 shadow-sm">
+        <section className="rounded-2xl border-2 border-[#5c7da8] bg-white p-5 shadow-sm">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-lg font-bold text-zinc-900">
@@ -489,7 +489,7 @@ export function CompareBoardClient({ userId, initialLooks }: CompareBoardClientP
                     )}
                     <div className="absolute left-2 top-2 flex flex-wrap gap-1">
                       {look.platformTag ? (
-                        <span className="rounded-md bg-zinc-900/85 px-2 py-0.5 text-[10px] font-semibold text-white">
+                        <span className="rounded-md bg-[#5c7da8]/90 px-2 py-0.5 text-[10px] font-semibold text-white">
                           {look.platformTag}
                         </span>
                       ) : null}
@@ -598,7 +598,7 @@ export function CompareBoardClient({ userId, initialLooks }: CompareBoardClientP
             {looks.length === 0 ? (
               <Link
                 href="/"
-                className="mt-4 inline-block rounded-xl bg-zinc-900 px-5 py-2 text-xs font-semibold text-white hover:bg-zinc-800"
+                className="mt-4 inline-block rounded-xl bg-[#5c7da8] px-5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-[#4b6a94]"
               >
                 去工作台试穿第一套
               </Link>
@@ -622,7 +622,7 @@ export function CompareBoardClient({ userId, initialLooks }: CompareBoardClientP
                   key={look.id}
                   className={`flex flex-col overflow-hidden rounded-2xl border bg-white shadow-xs transition ${
                     isSelected
-                      ? 'border-zinc-900 ring-2 ring-zinc-900/15'
+                      ? 'border-[#5c7da8] ring-2 ring-[#c9d7ea]'
                       : look.isFavorite
                         ? 'border-rose-300'
                         : 'border-zinc-200'
@@ -647,7 +647,7 @@ export function CompareBoardClient({ userId, initialLooks }: CompareBoardClientP
                     <label
                       className={`absolute left-2.5 top-2.5 flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold shadow-xs ${
                         isSelected
-                          ? 'border-zinc-900 bg-zinc-900 text-white'
+                          ? 'border-[#5c7da8] bg-[#5c7da8] text-white'
                           : selectionFull
                             ? 'cursor-not-allowed border-zinc-200 bg-white/80 text-zinc-400'
                             : 'cursor-pointer border-zinc-300 bg-white/95 text-zinc-800 hover:bg-zinc-50'
@@ -726,7 +726,7 @@ export function CompareBoardClient({ userId, initialLooks }: CompareBoardClientP
                           type="button"
                           disabled={busyLookId === look.id}
                           onClick={() => void handleSaveGroup(look)}
-                          className="rounded-lg bg-zinc-900 px-2.5 py-1 text-[11px] font-semibold text-white"
+                          className="rounded-lg bg-[#5c7da8] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#4b6a94]"
                         >
                           保存
                         </button>

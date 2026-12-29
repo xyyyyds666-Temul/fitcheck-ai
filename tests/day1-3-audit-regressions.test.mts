@@ -535,7 +535,7 @@ test('[Audit 06] Cache hit checks provider, model, and parserVersion without per
   );
   assert.equal(r1.cacheHit, false);
   assert.equal(r1.analysis.parsedSpecs.analyzerMeta.provider, 'zhipu');
-  assert.equal(zhipuCalls, 1);
+  assert.equal(zhipuCalls, 2); // Stage 1 extraction + Stage 2 Fashion Director
 
   // 2. Repeat under same Zhipu provider & model -> cacheHit=true, zero extra upstream calls
   const r1Repeat = await analyzeGarmentForUser(
@@ -548,7 +548,7 @@ test('[Audit 06] Cache hit checks provider, model, and parserVersion without per
     { db, fetchImpl: routingFetch },
   );
   assert.equal(r1Repeat.cacheHit, true);
-  assert.equal(zhipuCalls, 1);
+  assert.equal(zhipuCalls, 2);
 
   // 3. Explicit switch to DashScope BYOK on the SAME image -> must NOT reuse Zhipu cache!
   const r2 = await analyzeGarmentForUser(
@@ -563,7 +563,7 @@ test('[Audit 06] Cache hit checks provider, model, and parserVersion without per
   assert.equal(r2.cacheHit, false);
   assert.equal(r2.analysis.parsedSpecs.analyzerMeta.provider, 'dashscope');
   assert.equal(r2.analysis.parsedSpecs.garmentName, '百炼识别针织衫');
-  assert.equal(dashCalls, 1);
+  assert.equal(dashCalls, 2);
 
   // Ensure neither BYOK key was persisted anywhere in DB
   const rowDump = JSON.stringify(
@@ -605,7 +605,7 @@ test('[Audit 06] Cache hit checks provider, model, and parserVersion without per
     assert.equal(r3.cacheHit, false);
     assert.equal(r3.analysis.parsedSpecs.analyzerMeta.model, altDashModel);
     assert.equal(requestedModels[0], altDashModel);
-    assert.equal(dashCalls, 2);
+    assert.equal(dashCalls, 4);
 
     // 5. Lowering stored parserVersion in DB must also invalidate cache on next call
     const currentRow = await db.garmentAnalysis.findUniqueOrThrow({ where: { id: r3.analysis.id } });
@@ -629,7 +629,7 @@ test('[Audit 06] Cache hit checks provider, model, and parserVersion without per
     );
     assert.equal(r4.cacheHit, false);
     assert.equal(r4.analysis.parsedSpecs.analyzerMeta.parserVersion, 2);
-    assert.equal(dashCalls, 3);
+    assert.equal(dashCalls, 6);
   } finally {
     if (prevDashModel === undefined) delete process.env.DASHSCOPE_VLM_MODEL;
     else process.env.DASHSCOPE_VLM_MODEL = prevDashModel;

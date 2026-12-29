@@ -1337,7 +1337,7 @@ export function ProfileMemoryClient({
               <div className="flex flex-wrap items-center gap-3">
                 <label
                   htmlFor={`${uid}-avatar-upload`}
-                  className={`rounded-xl bg-zinc-900 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-zinc-800 ${
+                  className={`rounded-xl bg-[#5c7da8] px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-[#4b6a94] ${
                     isProfileOrPrivacyBusy ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'
                   }`}
                 >
@@ -1716,7 +1716,7 @@ export function ProfileMemoryClient({
             <button
               type="submit"
               disabled={isProfileOrPrivacyBusy}
-              className="min-h-12 rounded-xl bg-zinc-900 px-6 py-3 text-sm font-semibold text-white transition hover:bg-zinc-800 disabled:opacity-50"
+              className="min-h-12 rounded-xl bg-[#5c7da8] px-6 py-3 text-sm font-semibold text-white shadow-xs transition hover:bg-[#4b6a94] disabled:opacity-50"
             >
               {savingProfile ? '保存档案中...' : '保存身材与审美长期记忆'}
             </button>
@@ -1832,7 +1832,7 @@ export function ProfileMemoryClient({
             <button
               type="submit"
               disabled={addingWardrobe || destroying}
-              className="min-h-11 rounded-xl bg-zinc-900 px-5 py-2.5 text-xs font-semibold text-white transition hover:bg-zinc-800 disabled:opacity-50"
+              className="min-h-11 rounded-xl bg-[#5c7da8] px-5 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-[#4b6a94] disabled:opacity-50"
             >
               {addingWardrobe ? '添加中...' : '加入我的衣橱记忆'}
             </button>

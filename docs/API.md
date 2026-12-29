@@ -141,11 +141,12 @@
 ### `GET /api/analyze?limit=16`（需登录）
 - **成功 `200`**（`Cache-Control: no-store, max-age=0`）：`{ "analyses": SerializedGarmentAnalysis[] }`（`limit` 自动钳制在 `1..50`，仅返回当前登录用户记录，按创建时间倒序）。
 
-### `POST /api/analyze`（需登录，同源 JSON ≤ 12MB）
+### `POST /api/analyze`（需登录，同源 JSON ≤ 24MB）
 - **请求体**（严格白名单字段，未知字段返回 `400 UNEXPECTED_FIELD`）：
   ```json
   {
     "garmentImageDataUrl": "data:image/jpeg;base64,...",
+    "outfitImageDataUrls": ["data:image/jpeg;base64,... (可选，最多 3 张额外搭配槽位图，连同主图合计 ≤ 4 张)"],
     "sizeChartImageDataUrl": "data:image/png;base64,... (可选，单图向后兼容，跳过传 null 或省略)",
     "sizeChartImageDataUrls": ["data:image/png;base64,... (可选，最多 4 张尺码表/面料/水洗标截图)"],
     "platformTag": "淘宝 | 拼多多 | 小红书 | 抖音 | 京东 | 其他 (可选，≤24字符)",
@@ -156,7 +157,7 @@
     "byokProvider": "zhipu | dashscope (可选，传此项必须同时提供有效 byokApiKey)"
   }
   ```
-- **成功 `200`**（保留 Day 3 既有全部必选字段，`dimensionChecks` / `proportionNote` / `wardrobeMatchSuggestions` / `styleMemoryHits` / `scoreBreakdown` 为 Day 4 起扩展可选字段；实模识衣会在 Prompt 中透传当前用户的身高、体重、身型、肤色、本次价格、最多 10 件衣橱单品颜色名称与 `dimensionPreferences` 用于 6 维个性化打分，但不落盘或传输原图）：
+- **成功 `200`**（保留 Day 3 既有全部必选字段，`dimensionChecks` / `proportionNote` / `wardrobeMatchSuggestions` / `styleMemoryHits` / `scoreBreakdown` / `directorVerdict` / `upgradeTip` / `outfitHarmony` / `directorDegraded` 为扩展可选字段；采用「第一阶段客观提取 OCR (`temperature: 0.1`) + 第二阶段时尚总监点评 (`temperature: 0.65`)」双阶段架构，**合并计为 1 个 `DAILY_LIVE_VLM_CAP` 槽位**；若第二阶段超时/异常，槽位不回退并优雅降级为启发式 6 维分与 `directorDegraded: true`）：
   ```json
   {
     "ok": true,
@@ -192,6 +193,15 @@
         "proportionNote": "裤长 102cm 在 160cm 身高上预计盖过脚面",
         "wardrobeMatchSuggestions": ["可搭配你衣橱里的白色修身针织短上衣"],
         "styleMemoryHits": ["命中你避雷的『高比例聚酯纤维易闷汗』"],
+        "directorVerdict": "时尚总监一句话锐评（可选）",
+        "upgradeTip": "如果只能改一处立刻更高级的具体建议（可选）",
+        "outfitHarmony": {
+          "trend": { "score": 84, "note": "符合当季静奢/松弛感叠穿主线" },
+          "color": { "score": 82, "note": "主辅色克制有层次" },
+          "proportion": { "score": 78, "note": "高腰线显腿长" },
+          "silhouette": { "score": 80, "note": "松紧对比明确" },
+          "fabricMix": { "score": 76, "note": "挺括外层与柔软内搭形成反差" }
+        },
         "scoreBreakdown": {
           "schemaVersion": 1,
           "ranking": ["fit", "appearance", "fabric", "value", "warmth"],
@@ -221,7 +231,7 @@
   }
   ```
 - **错误**：
-  - `400`：`UNEXPECTED_FIELD`、`INVALID_IMAGE_DATA`、`INVALID_DATA_URL`、`UNSUPPORTED_IMAGE_MIME`、`CORRUPT_BASE64`、`IMAGE_TOO_SMALL`、`INVALID_IMAGE_MAGIC`、`IMAGE_MIME_MISMATCH`、`UNSAFE_IMAGE_DIMENSIONS`、`INVALID_PLATFORM_TAG`、`INVALID_PRICE`、`INVALID_BYOK_KEY`、`INVALID_BYOK_PROVIDER`、`BYOK_KEY_REQUIRED_FOR_OVERRIDE`、`INVALID_JSON`、`INVALID_PAYLOAD`、`READ_BODY_FAILED`；
+  - `400`：`UNEXPECTED_FIELD`、`INVALID_OUTFIT_IMAGE_LIST`、`TOO_MANY_OUTFIT_IMAGES`、`INVALID_IMAGE_DATA`、`INVALID_DATA_URL`、`UNSUPPORTED_IMAGE_MIME`、`CORRUPT_BASE64`、`IMAGE_TOO_SMALL`、`INVALID_IMAGE_MAGIC`、`IMAGE_MIME_MISMATCH`、`UNSAFE_IMAGE_DIMENSIONS`、`INVALID_PLATFORM_TAG`、`INVALID_PRICE`、`INVALID_BYOK_KEY`、`INVALID_BYOK_PROVIDER`、`BYOK_KEY_REQUIRED_FOR_OVERRIDE`、`INVALID_JSON`、`INVALID_PAYLOAD`、`READ_BODY_FAILED`；
   - `401`：`UNAUTHORIZED`（未登录）或 `UPSTREAM_AUTH_FAILED`（实模/BYOK 密钥被上游拒绝）；
   - `403`：CSRF 同源校验拒绝；
   - `413`：`PAYLOAD_TOO_LARGE`（请求体超 6MB）或 `IMAGE_TOO_LARGE`（单张图片超 2MB 上限）；

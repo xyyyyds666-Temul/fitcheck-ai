@@ -27,7 +27,7 @@ export default async function HomePage() {
             <div className="flex flex-wrap gap-3 pt-2">
               <Link
                 href="/auth"
-                className="rounded-xl bg-zinc-900 px-6 py-3 text-sm font-semibold text-white transition hover:bg-zinc-800"
+                className="rounded-xl bg-[#5c7da8] px-6 py-3 text-sm font-semibold text-white shadow-xs transition hover:bg-[#4b6a94]"
               >
                 免费注册 · 领 3 次试穿额度
               </Link>
