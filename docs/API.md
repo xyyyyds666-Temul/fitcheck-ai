@@ -319,8 +319,29 @@
 - **成功 `201`**：`{ "ok": true, "look": SerializedTryOnLook }`。
 
 ### `PATCH /api/looks/[id]`（需登录，同源 JSON ≤ 32KB）
-- **用途**：切换「❤️ 收藏（`isFavorite`）」、标记「淘汰避雷（`verdict: "favorite" | "eliminate"`）」或更新 `pkGroupName`；当触发收藏/淘汰时，自动提炼关联单品的版型/材质标签写回当前用户 `BodyProfile.styleMemoryJson`（保留 `presetLocked`）。
+- **用途**：切换「❤️ 收藏（`isFavorite`）」、标记「淘汰避雷（`verdict: "favorite" | "eliminate"`）」或更新 `pkGroupName`；当触发收藏/淘汰时，自动从搭配标题、槽位单品名与关联体检中提炼版型/材质与风格关键词（如 `学院风`、`法式慵懒`；淘汰避雷加 `避雷` 前缀）写回当前用户 `BodyProfile.styleMemoryJson`（保留 `presetLocked`）。
 - **成功 `200`**：`{ "ok": true, "look": SerializedTryOnLook, "updatedStyleMemory": { "liked": [...], "avoid": [...] }, "addedTags": [...], "hasBodyProfile": true }`。
 
 ### `DELETE /api/looks/[id]`（需登录，同源请求，无 JSON 请求体）
 - **成功 `200`**：`{ "ok": true, "deletedId": string, "localImageKey": string, "canDeleteLocalImage": true }`（仅当 `canDeleteLocalImage === true` 时前端同步删除本机 `IndexedDB` 对应 `localImageKey` 成片）。
+
+### `POST /api/looks/recommend`（需登录，同源 JSON ≤ 16KB，零图片上传）
+- **用途**：结合当前登录用户的 `BodyProfile`、`WardrobeItem`、6 维偏好权重排序（`priorityRanking` / `dimensionPreferences`）以及 2~4 套候选穿搭关联的体检评分与价格，返回 AI 拍板推荐的最优套装及理由；当实模超时、返回脏 JSON 或触达 `DAILY_LIVE_VLM_CAP` 时优雅降级为确定性加权规则评估（`source: "rule_fallback"`, `degraded: true`）。
+- **请求体（严格白名单）**：`{ "lookIds": ["cuid1", "cuid2"] }`（2~4 个不重复的本人 `TryOnLook.id`）。
+- **成功 `200`**：
+  ```json
+  {
+    "ok": true,
+    "recommendation": {
+      "winnerLookId": "cuid1",
+      "headline": "一句话拍板结论",
+      "confidence": "high | medium | low",
+      "reasons": ["结合身材/尺码/偏好/衣橱/价格的具体理由"],
+      "othersComparison": [{ "lookId": "cuid2", "note": "相对首选的短板" }],
+      "dataWarning": "缺失体检/价格/身材档案时的如实提醒",
+      "source": "live_llm | mock | rule_fallback",
+      "degraded": false
+    }
+  }
+  ```
+- **错误**：`400`（`UNEXPECTED_FIELD` / `INVALID_LOOK_IDS` / `DUPLICATE_LOOK_IDS` / `INVALID_LOOK_COUNT` / `INVALID_JSON` / `READ_BODY_FAILED`）、`401`、`403`（CSRF）、`404 LOOK_NOT_FOUND`（含不存在或他人 `lookId`）、`413 PAYLOAD_TOO_LARGE`、`415 UNSUPPORTED_MEDIA_TYPE`、`429 TOO_MANY_REQUESTS`（同用户并发评估中）。
