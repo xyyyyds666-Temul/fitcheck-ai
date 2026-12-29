@@ -72,18 +72,29 @@ export function sanitizeUser(
 }
 
 export async function registerAccount(
-  input: { username: string; email: string; password: string },
+  input: { username: string; email?: string; password: string },
   db: PrismaClient = prisma,
 ): Promise<{ user: PublicUser; sessionToken: string; expiresAt: Date }> {
   const username = (input.username ?? '').trim();
-  const email = (input.email ?? '').trim().toLowerCase();
+  const rawEmail = (input.email ?? '').trim().toLowerCase();
   const password = input.password ?? '';
 
   if (!USERNAME_PATTERN.test(username)) {
     throw new AuthInputError('用户名需为 2~24 位中英文、数字、下划线或短横线', 400);
   }
-  if (!EMAIL_PATTERN.test(email) || email.length > 120) {
-    throw new AuthInputError('请输入有效的邮箱地址', 400);
+  let email: string;
+  if (rawEmail) {
+    if (!EMAIL_PATTERN.test(rawEmail) || rawEmail.length > 120) {
+      throw new AuthInputError('请输入有效的邮箱地址', 400);
+    }
+    email = rawEmail;
+  } else {
+    // Derive a stable unique internal identifier when registering with username + password only.
+    const digest = createHash('sha256')
+      .update(`fitcheck:username:${username.toLowerCase()}`, 'utf8')
+      .digest('hex')
+      .slice(0, 24);
+    email = `u-${digest}@local.fitcheck.invalid`;
   }
 
   let passwordHash: string;

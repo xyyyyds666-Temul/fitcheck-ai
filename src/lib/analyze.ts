@@ -9,7 +9,13 @@ import {
   evaluateGarmentFit,
 } from './fit-engine';
 import { WARDROBE_CATEGORIES, type WardrobeCategory } from './profile-shared';
-import { type ScoreBreakdown, isValidPriorityRanking } from './scoring';
+import {
+  type ScoreBreakdown,
+  isValidLegacyFiveRanking,
+  isValidPriorityRanking,
+  normalizeLegacyPriorityRanking,
+  sanitizeDimensionPreferences,
+} from './scoring';
 import {
   MAX_SIZE_CHART_IMAGES,
   type ParsedGarmentSpecs,
@@ -213,6 +219,7 @@ function parseFitStyleMemory(rawJson: string | null | undefined): FitStyleMemory
       liked?: unknown;
       avoid?: unknown;
       priorityRanking?: unknown;
+      dimensionPreferences?: unknown;
     };
     const liked = Array.isArray(parsed.liked)
       ? parsed.liked.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
@@ -220,13 +227,17 @@ function parseFitStyleMemory(rawJson: string | null | undefined): FitStyleMemory
     const avoid = Array.isArray(parsed.avoid)
       ? parsed.avoid.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
       : [];
-    const priorityRanking = isValidPriorityRanking(parsed.priorityRanking)
-      ? [...parsed.priorityRanking]
-      : undefined;
+    const priorityRanking =
+      isValidPriorityRanking(parsed.priorityRanking) ||
+      isValidLegacyFiveRanking(parsed.priorityRanking)
+        ? normalizeLegacyPriorityRanking(parsed.priorityRanking).ranking
+        : undefined;
+    const dimensionPreferences = sanitizeDimensionPreferences(parsed.dimensionPreferences);
     return {
       liked,
       avoid,
       ...(priorityRanking ? { priorityRanking } : {}),
+      ...(dimensionPreferences ? { dimensionPreferences } : {}),
     };
   } catch {
     return { liked: [], avoid: [] };
@@ -813,6 +824,7 @@ export async function analyzeGarmentForUser(
         bodyShape: fitCtx.bodyProfile?.bodyShape ?? null,
         skinTone: fitCtx.bodyProfile?.skinTone ?? null,
         wardrobeSummary: fitCtx.wardrobeItems.map(item => `${item.color}${item.name}`),
+        dimensionPreferences: fitCtx.bodyProfile?.styleMemory?.dimensionPreferences ?? null,
       },
       provider: effectiveProvider,
       byokApiKey,

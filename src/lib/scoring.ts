@@ -1,6 +1,6 @@
 /**
- * Client-safe shared constants, weight allocation, and deterministic weighted scoring logic
- * for personalized 5-dimension garment evaluation.
+ * Client-safe shared constants, weight allocation, sub-preference catalogs, and deterministic
+ * weighted scoring logic for personalized 6-dimension garment evaluation.
  * Contains ZERO Prisma or Node-only runtime imports.
  */
 
@@ -9,6 +9,7 @@ export const SCORE_DIMENSION_KEYS = [
   'warmth',
   'fit',
   'appearance',
+  'style',
   'value',
 ] as const;
 
@@ -38,31 +39,105 @@ export const SCORE_DIMENSION_META: Record<ScoreDimensionKey, ScoreDimensionMeta>
     key: 'fit',
     label: '版型/尺码（上身效果）',
     shortLabel: '版型',
-    description: '剪裁是否修饰身型、尺码余量与比例显高',
+    description: '剪裁是否修饰身型、松紧偏好与比例显高',
   },
   appearance: {
     key: 'appearance',
-    label: '颜色/外观（风格/色调）',
+    label: '颜色/外观（色调）',
     shortLabel: '外观',
-    description: '韩系/欧美/通勤风格、冷暖色调与肤色及衣橱协调度',
+    description: '冷暖色调、多巴胺/莫兰迪与肤色及衣橱协调度',
+  },
+  style: {
+    key: 'style',
+    label: '个人风格（氛围/场合）',
+    shortLabel: '风格',
+    description: '韩系/美式/新中式/职场等风格是否契合你的日常审美',
   },
   value: {
     key: 'value',
     label: '价格/实用性',
     shortLabel: '价格',
-    description: '结合材质工艺与日常可穿率评估性价比',
+    description: '结合心理价位、材质工艺与日常可穿率评估性价比',
   },
 };
 
 export const DEFAULT_PRIORITY_RANKING: readonly ScoreDimensionKey[] = [
   'fit',
+  'style',
   'appearance',
   'fabric',
   'value',
   'warmth',
 ] as const;
 
-export const RANK_WEIGHT_LADDER: readonly number[] = [35, 25, 20, 12, 8] as const;
+// Sums strictly to 100%
+export const RANK_WEIGHT_LADDER: readonly number[] = [30, 22, 18, 13, 10, 7] as const;
+
+export const FABRIC_PREFERENCE_OPTIONS = [
+  '纯棉',
+  '羊毛/羊绒',
+  '真丝/桑蚕丝',
+  '亚麻',
+  '天丝/莱赛尔',
+  '莫代尔',
+  '牛仔',
+  '针织',
+  '羽绒/抓绒',
+] as const;
+
+export const FIT_PREFERENCE_OPTIONS = [
+  '修身显瘦',
+  '合身利落',
+  '微宽松',
+  '宽松/Oversize',
+] as const;
+
+export const COLOR_TONE_PREFERENCE_OPTIONS = [
+  '黑白灰中性色',
+  '大地暖色调',
+  '清爽冷色调',
+  '低饱和莫兰迪',
+  '多巴胺亮色',
+] as const;
+
+export const WARMTH_PREFERENCE_OPTIONS = [
+  '轻薄透气',
+  '四季适中',
+  '加厚抗寒',
+] as const;
+
+export const STYLE_PREFERENCE_OPTIONS = [
+  '韩系温柔',
+  '美式复古',
+  '港风复古',
+  '新中式',
+  '亚裔辣妹/ABG',
+  '千禧Y2K',
+  '森系/文艺',
+  '运动休闲',
+  '日常通勤',
+  '职场干练',
+  '极简高级',
+  '法式慵懒',
+  '学院风',
+  '街头工装',
+] as const;
+
+export const BUDGET_PREFERENCE_OPTIONS = [
+  '百元平价（≤199）',
+  '主流性价比（200~499）',
+  '轻奢品质（500~999）',
+  '不设预算上限',
+] as const;
+
+export interface DimensionPreferences {
+  fabricMaterials?: string[];
+  fitPreference?: string | null;
+  colorTones?: string[];
+  warmthPreference?: string | null;
+  styleTags?: string[];
+  budgetRange?: string | null;
+}
 
 export interface DimensionRawScore {
   score: number;
@@ -75,7 +150,7 @@ export type DimensionRawScoreMap = Record<ScoreDimensionKey, DimensionRawScore>;
 export interface ScoreBreakdownItem {
   key: ScoreDimensionKey;
   label: string;
-  rank: number; // 1..5
+  rank: number; // 1..6
   weightPct: number; // integer 0..100
   score: number; // integer 0..100
   contribution: number; // weighted points rounded to 1 decimal
@@ -98,6 +173,7 @@ export interface ScoreBreakdown {
 }
 
 const VALID_DIMENSION_SET = new Set<string>(SCORE_DIMENSION_KEYS);
+const LEGACY_FIVE_KEYS = new Set<string>(['fabric', 'warmth', 'fit', 'appearance', 'value']);
 
 export function clampScore(value: number): number {
   if (!Number.isFinite(value)) return 60;
@@ -118,18 +194,101 @@ export function isValidPriorityRanking(input: unknown): input is ScoreDimensionK
   return seen.size === SCORE_DIMENSION_KEYS.length;
 }
 
-export function resolveRankingOrDefault(
+export function isValidLegacyFiveRanking(input: unknown): boolean {
+  if (!Array.isArray(input) || input.length !== 5) return false;
+  const seen = new Set<string>();
+  for (const item of input) {
+    if (typeof item !== 'string' || !LEGACY_FIVE_KEYS.has(item) || seen.has(item)) {
+      return false;
+    }
+    seen.add(item);
+  }
+  return seen.size === 5;
+}
+
+export function normalizeLegacyPriorityRanking(
   input: unknown,
 ): { ranking: ScoreDimensionKey[]; isPersonalized: boolean } {
   if (isValidPriorityRanking(input)) {
     return { ranking: [...input], isPersonalized: true };
   }
+  if (isValidLegacyFiveRanking(input)) {
+    // Preserve legacy 5-dimension user order and append `style` at rank 6.
+    return { ranking: [...(input as ScoreDimensionKey[]), 'style'], isPersonalized: true };
+  }
   return { ranking: [...DEFAULT_PRIORITY_RANKING], isPersonalized: false };
 }
 
+export function resolveRankingOrDefault(
+  input: unknown,
+): { ranking: ScoreDimensionKey[]; isPersonalized: boolean } {
+  return normalizeLegacyPriorityRanking(input);
+}
+
+function sanitizeStringChipList(raw: unknown, maxCount: number, maxLen = 24): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const cleaned = item.replace(/[\u0000-\u001F\u007F]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, maxLen);
+    if (!cleaned || seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    out.push(cleaned);
+    if (out.length >= maxCount) break;
+  }
+  return out;
+}
+
+function sanitizeOptionalChipText(raw: unknown, maxLen = 24): string | null | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null) return null;
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = raw.replace(/[\u0000-\u001F\u007F]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, maxLen);
+  return cleaned || null;
+}
+
+const ALLOWED_FABRIC_SET = new Set<string>(FABRIC_PREFERENCE_OPTIONS);
+const ALLOWED_FIT_SET = new Set<string>(FIT_PREFERENCE_OPTIONS);
+const ALLOWED_COLOR_TONE_SET = new Set<string>(COLOR_TONE_PREFERENCE_OPTIONS);
+const ALLOWED_WARMTH_SET = new Set<string>(WARMTH_PREFERENCE_OPTIONS);
+const ALLOWED_BUDGET_SET = new Set<string>(BUDGET_PREFERENCE_OPTIONS);
+
+export function sanitizeDimensionPreferences(input: unknown): DimensionPreferences | undefined {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    return undefined;
+  }
+  const obj = input as Record<string, unknown>;
+  const rawFabrics = sanitizeStringChipList(obj.fabricMaterials, 9);
+  const rawFit = sanitizeOptionalChipText(obj.fitPreference);
+  const rawTones = sanitizeStringChipList(obj.colorTones, 6);
+  const rawWarmth = sanitizeOptionalChipText(obj.warmthPreference);
+  const styleTags = sanitizeStringChipList(obj.styleTags, 12);
+  const rawBudget = sanitizeOptionalChipText(obj.budgetRange);
+
+  const fabricMaterials = rawFabrics?.filter(item => ALLOWED_FABRIC_SET.has(item));
+  const fitPreference =
+    rawFit === null ? null : rawFit && ALLOWED_FIT_SET.has(rawFit) ? rawFit : undefined;
+  const colorTones = rawTones?.filter(item => ALLOWED_COLOR_TONE_SET.has(item));
+  const warmthPreference =
+    rawWarmth === null ? null : rawWarmth && ALLOWED_WARMTH_SET.has(rawWarmth) ? rawWarmth : undefined;
+  const budgetRange =
+    rawBudget === null ? null : rawBudget && ALLOWED_BUDGET_SET.has(rawBudget) ? rawBudget : undefined;
+
+  const out: DimensionPreferences = {};
+  if (fabricMaterials !== undefined) out.fabricMaterials = fabricMaterials;
+  if (fitPreference !== undefined) out.fitPreference = fitPreference;
+  if (colorTones !== undefined) out.colorTones = colorTones;
+  if (warmthPreference !== undefined) out.warmthPreference = warmthPreference;
+  if (styleTags !== undefined) out.styleTags = styleTags;
+  if (budgetRange !== undefined) out.budgetRange = budgetRange;
+
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 /**
- * Maps a 5-dimension ranking to integer percentages summing strictly to 100.
- * When `omitPrice` is true, `value` gets 0% and the remaining 4 weights are
+ * Maps a 6-dimension ranking to integer percentages summing strictly to 100.
+ * When `omitPrice` is true, `value` gets 0% and the remaining 5 weights are
  * normalized proportionally using the largest-remainder method.
  */
 export function resolveEffectiveWeights(
@@ -142,6 +301,7 @@ export function resolveEffectiveWeights(
     warmth: 0,
     fit: 0,
     appearance: 0,
+    style: 0,
     value: 0,
   };
 
@@ -157,10 +317,11 @@ export function resolveEffectiveWeights(
   const rawTotal = remainingKeys.reduce((sum, key) => sum + baseWeights[key], 0);
   if (rawTotal <= 0) {
     return {
-      fabric: 25,
-      warmth: 25,
-      fit: 25,
-      appearance: 25,
+      fabric: 20,
+      warmth: 20,
+      fit: 20,
+      appearance: 20,
+      style: 20,
       value: 0,
     };
   }
@@ -187,6 +348,7 @@ export function resolveEffectiveWeights(
     warmth: 0,
     fit: 0,
     appearance: 0,
+    style: 0,
     value: 0,
   };
   for (const entry of scaled) {
@@ -246,7 +408,6 @@ export function computeWeightedScoreBreakdown(
   const weightedSum = items.reduce((sum, item) => sum + (item.score * item.weightPct) / 100, 0);
   const totalScore = clampScore(weightedSum);
 
-  // Build prioritized pros & cons across dimensions ordered by user preference.
   const activeItems = priceOmitted ? items.filter(i => i.key !== 'value') : items;
   const prosSummary = dedupeStrings(
     activeItems.flatMap(item =>

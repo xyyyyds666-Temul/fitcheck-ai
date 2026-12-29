@@ -20,7 +20,14 @@ import {
   WARDROBE_CATEGORY_LABELS,
   type WardrobeCategory,
 } from './profile-shared';
-import { isValidPriorityRanking, type ScoreDimensionKey } from './scoring';
+import {
+  type DimensionPreferences,
+  type ScoreDimensionKey,
+  isValidLegacyFiveRanking,
+  isValidPriorityRanking,
+  normalizeLegacyPriorityRanking,
+  sanitizeDimensionPreferences,
+} from './scoring';
 
 export {
   BODY_SHAPE_OPTIONS,
@@ -206,13 +213,21 @@ function parseStoredStyleMemoryPayload(
       liked?: unknown;
       avoid?: unknown;
       priorityRanking?: unknown;
+      dimensionPreferences?: unknown;
       presetLocked?: unknown;
     };
+    const migratedRanking =
+      parsed?.priorityRanking !== undefined &&
+      (isValidPriorityRanking(parsed.priorityRanking) ||
+        isValidLegacyFiveRanking(parsed.priorityRanking))
+        ? normalizeLegacyPriorityRanking(parsed.priorityRanking).ranking
+        : undefined;
     const base = normalizeStyleMemory({
       liked: parsed?.liked,
       avoid: parsed?.avoid,
-      ...(parsed?.priorityRanking !== undefined && isValidPriorityRanking(parsed.priorityRanking)
-        ? { priorityRanking: parsed.priorityRanking }
+      ...(migratedRanking ? { priorityRanking: migratedRanking } : {}),
+      ...(parsed?.dimensionPreferences !== undefined
+        ? { dimensionPreferences: parsed.dimensionPreferences }
         : {}),
     });
     return {
@@ -230,6 +245,7 @@ export function parseStyleMemoryJson(rawJson: string | null | undefined): StyleM
     liked: payload.liked,
     avoid: payload.avoid,
     ...(payload.priorityRanking ? { priorityRanking: payload.priorityRanking } : {}),
+    ...(payload.dimensionPreferences ? { dimensionPreferences: payload.dimensionPreferences } : {}),
   };
 }
 
@@ -238,17 +254,25 @@ export function normalizeStyleMemory(input: unknown): StyleMemory {
     return { liked: [], avoid: [] };
   }
   const obj = input as Record<string, unknown>;
-  assertAllowedTopLevelKeys(obj, ['liked', 'avoid', 'priorityRanking']);
+  assertAllowedTopLevelKeys(obj, ['liked', 'avoid', 'priorityRanking', 'dimensionPreferences']);
 
   let priorityRanking: ScoreDimensionKey[] | undefined;
   if (obj.priorityRanking !== undefined && obj.priorityRanking !== null) {
-    if (!isValidPriorityRanking(obj.priorityRanking)) {
+    if (isValidPriorityRanking(obj.priorityRanking)) {
+      priorityRanking = [...obj.priorityRanking];
+    } else if (isValidLegacyFiveRanking(obj.priorityRanking)) {
+      priorityRanking = normalizeLegacyPriorityRanking(obj.priorityRanking).ranking;
+    } else {
       throw new ProfileValidationError(
-        '评分权重排序必须包含全部 5 个维度且不能重复',
+        '评分权重排序必须包含全部 6 个维度（或兼容旧 5 维）且不能重复',
         400,
       );
     }
-    priorityRanking = [...obj.priorityRanking];
+  }
+
+  let dimensionPreferences: DimensionPreferences | undefined;
+  if (obj.dimensionPreferences !== undefined && obj.dimensionPreferences !== null) {
+    dimensionPreferences = sanitizeDimensionPreferences(obj.dimensionPreferences);
   }
 
   const cleanTags = (list: unknown): string[] => {
@@ -270,6 +294,7 @@ export function normalizeStyleMemory(input: unknown): StyleMemory {
     liked: cleanTags(obj.liked),
     avoid: cleanTags(obj.avoid),
     ...(priorityRanking ? { priorityRanking } : {}),
+    ...(dimensionPreferences ? { dimensionPreferences } : {}),
   };
 }
 
@@ -301,6 +326,9 @@ export function serializeBodyProfile(profile: BodyProfile): SerializedBodyProfil
       liked: parsedMemory.liked,
       avoid: parsedMemory.avoid,
       ...(parsedMemory.priorityRanking ? { priorityRanking: parsedMemory.priorityRanking } : {}),
+      ...(parsedMemory.dimensionPreferences
+        ? { dimensionPreferences: parsedMemory.dimensionPreferences }
+        : {}),
     },
     updatedAt: profile.updatedAt.toISOString(),
   };
@@ -472,14 +500,20 @@ export async function upsertBodyProfileAndPrivacy(
             liked: prevMemory.liked,
             avoid: prevMemory.avoid,
             ...(prevMemory.priorityRanking ? { priorityRanking: prevMemory.priorityRanking } : {}),
+            ...(prevMemory.dimensionPreferences
+              ? { dimensionPreferences: prevMemory.dimensionPreferences }
+              : {}),
           };
 
     const nextPriorityRanking = baseTags.priorityRanking ?? prevMemory.priorityRanking;
+    const nextDimensionPreferences =
+      baseTags.dimensionPreferences ?? prevMemory.dimensionPreferences;
 
     const styleMemoryJson = JSON.stringify({
       liked: baseTags.liked,
       avoid: baseTags.avoid,
       ...(nextPriorityRanking ? { priorityRanking: nextPriorityRanking } : {}),
+      ...(nextDimensionPreferences ? { dimensionPreferences: nextDimensionPreferences } : {}),
       presetLocked: nextPresetLocked,
     });
 
@@ -587,6 +621,9 @@ export async function updatePrivacySettings(
           liked: prevMem.liked,
           avoid: prevMem.avoid,
           ...(prevMem.priorityRanking ? { priorityRanking: prevMem.priorityRanking } : {}),
+          ...(prevMem.dimensionPreferences
+            ? { dimensionPreferences: prevMem.dimensionPreferences }
+            : {}),
           presetLocked: true,
         });
         await tx.bodyProfile.update({
@@ -609,6 +646,9 @@ export async function updatePrivacySettings(
           liked: prevMem.liked,
           avoid: prevMem.avoid,
           ...(prevMem.priorityRanking ? { priorityRanking: prevMem.priorityRanking } : {}),
+          ...(prevMem.dimensionPreferences
+            ? { dimensionPreferences: prevMem.dimensionPreferences }
+            : {}),
           presetLocked: false,
         });
         await tx.bodyProfile.update({
