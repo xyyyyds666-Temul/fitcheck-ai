@@ -86,17 +86,17 @@ export function Navbar({ user, initialDailyCredits = null }: NavbarProps) {
   return (
     <header className="sticky top-0 z-30 border-b border-zinc-200/80 bg-[#faf8f5]/90 backdrop-blur-md">
       <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
-        <div className="flex items-center gap-6">
-          <Link href="/" className="flex items-center gap-2.5 text-zinc-900">
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-zinc-900 text-xs font-bold tracking-wider text-amber-50">
+        <div className="flex items-center gap-6 sm:gap-8">
+          <Link href="/" className="flex items-center gap-3 text-zinc-900">
+            <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#5c7da8] text-sm font-bold tracking-wider text-white shadow-xs">
               FC
             </span>
             <div>
-              <span className="text-base font-bold tracking-tight">FitCheck AI</span>
+              <span className="text-lg font-bold tracking-tight sm:text-xl">FitCheck AI</span>
             </div>
           </Link>
 
-          <nav className="flex items-center gap-4 text-xs font-medium text-zinc-600 sm:gap-5 sm:text-sm">
+          <nav className="flex items-center gap-4 text-sm font-medium text-zinc-600 sm:gap-6 sm:text-base">
             <Link href="/" className="transition hover:text-zinc-950">
               穿搭工作台
             </Link>
@@ -139,7 +139,7 @@ export function Navbar({ user, initialDailyCredits = null }: NavbarProps) {
           ) : (
             <Link
               href="/auth"
-              className="rounded-lg bg-zinc-900 px-4 py-2 text-xs font-semibold text-white transition hover:bg-zinc-800"
+              className="rounded-lg bg-[#5c7da8] px-4 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-[#4b6a94]"
             >
               登录 / 注册领 3 次免费试穿
             </Link>

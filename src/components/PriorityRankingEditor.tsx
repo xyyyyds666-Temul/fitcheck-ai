@@ -81,8 +81,8 @@ export function PriorityRankingEditor({
     if (key === 'fabric') {
       const selected = preferences.fabricMaterials ?? [];
       return (
-        <div className="mt-2 flex flex-wrap gap-1.5 border-t border-zinc-100 pt-2">
-          <span className="self-center text-[10px] font-medium text-zinc-500">偏爱材质（多选）：</span>
+        <div className="mt-2.5 flex flex-wrap gap-2 border-t border-zinc-100 pt-2.5">
+          <span className="self-center text-xs font-medium text-zinc-500">偏爱材质（多选）：</span>
           {FABRIC_PREFERENCE_OPTIONS.map(opt => {
             const active = selected.includes(opt);
             return (
@@ -91,10 +91,10 @@ export function PriorityRankingEditor({
                 type="button"
                 disabled={disabled}
                 onClick={() => toggleMulti('fabricMaterials', opt, 9)}
-                className={`rounded-full border px-2.5 py-0.5 text-[11px] transition ${
+                className={`rounded-full border px-3 py-1 text-xs transition sm:text-[13px] ${
                   active
-                    ? 'border-zinc-900 bg-zinc-900 text-amber-50'
-                    : 'border-zinc-200 bg-zinc-50 text-zinc-600 hover:border-zinc-400'
+                    ? 'border-[#5c7da8] bg-[#5c7da8] text-white'
+                    : 'border-zinc-200 bg-zinc-50 text-zinc-600 hover:border-[#8fa9c9]'
                 }`}
               >
                 {opt}
@@ -108,8 +108,8 @@ export function PriorityRankingEditor({
     if (key === 'fit') {
       const current = preferences.fitPreference ?? null;
       return (
-        <div className="mt-2 flex flex-wrap gap-1.5 border-t border-zinc-100 pt-2">
-          <span className="self-center text-[10px] font-medium text-zinc-500">松紧偏好（单选）：</span>
+        <div className="mt-2.5 flex flex-wrap gap-2 border-t border-zinc-100 pt-2.5">
+          <span className="self-center text-xs font-medium text-zinc-500">松紧偏好（单选）：</span>
           {FIT_PREFERENCE_OPTIONS.map(opt => {
             const active = current === opt;
             return (
@@ -118,10 +118,10 @@ export function PriorityRankingEditor({
                 type="button"
                 disabled={disabled}
                 onClick={() => updatePrefs({ fitPreference: active ? null : opt })}
-                className={`rounded-full border px-2.5 py-0.5 text-[11px] transition ${
+                className={`rounded-full border px-3 py-1 text-xs transition sm:text-[13px] ${
                   active
-                    ? 'border-zinc-900 bg-zinc-900 text-amber-50'
-                    : 'border-zinc-200 bg-zinc-50 text-zinc-600 hover:border-zinc-400'
+                    ? 'border-[#5c7da8] bg-[#5c7da8] text-white'
+                    : 'border-zinc-200 bg-zinc-50 text-zinc-600 hover:border-[#8fa9c9]'
                 }`}
               >
                 {opt}
@@ -135,8 +135,8 @@ export function PriorityRankingEditor({
     if (key === 'appearance') {
       const selected = preferences.colorTones ?? [];
       return (
-        <div className="mt-2 flex flex-wrap gap-1.5 border-t border-zinc-100 pt-2">
-          <span className="self-center text-[10px] font-medium text-zinc-500">偏爱色系（多选）：</span>
+        <div className="mt-2.5 flex flex-wrap gap-2 border-t border-zinc-100 pt-2.5">
+          <span className="self-center text-xs font-medium text-zinc-500">偏爱色系（多选）：</span>
           {COLOR_TONE_PREFERENCE_OPTIONS.map(opt => {
             const active = selected.includes(opt);
             return (
@@ -145,10 +145,10 @@ export function PriorityRankingEditor({
                 type="button"
                 disabled={disabled}
                 onClick={() => toggleMulti('colorTones', opt, 6)}
-                className={`rounded-full border px-2.5 py-0.5 text-[11px] transition ${
+                className={`rounded-full border px-3 py-1 text-xs transition sm:text-[13px] ${
                   active
-                    ? 'border-zinc-900 bg-zinc-900 text-amber-50'
-                    : 'border-zinc-200 bg-zinc-50 text-zinc-600 hover:border-zinc-400'
+                    ? 'border-[#5c7da8] bg-[#5c7da8] text-white'
+                    : 'border-zinc-200 bg-zinc-50 text-zinc-600 hover:border-[#8fa9c9]'
                 }`}
               >
                 {opt}
@@ -162,8 +162,8 @@ export function PriorityRankingEditor({
     if (key === 'warmth') {
       const current = preferences.warmthPreference ?? null;
       return (
-        <div className="mt-2 flex flex-wrap gap-1.5 border-t border-zinc-100 pt-2">
-          <span className="self-center text-[10px] font-medium text-zinc-500">保暖偏好（单选）：</span>
+        <div className="mt-2.5 flex flex-wrap gap-2 border-t border-zinc-100 pt-2.5">
+          <span className="self-center text-xs font-medium text-zinc-500">保暖偏好（单选）：</span>
           {WARMTH_PREFERENCE_OPTIONS.map(opt => {
             const active = current === opt;
             return (
@@ -172,10 +172,10 @@ export function PriorityRankingEditor({
                 type="button"
                 disabled={disabled}
                 onClick={() => updatePrefs({ warmthPreference: active ? null : opt })}
-                className={`rounded-full border px-2.5 py-0.5 text-[11px] transition ${
+                className={`rounded-full border px-3 py-1 text-xs transition sm:text-[13px] ${
                   active
-                    ? 'border-zinc-900 bg-zinc-900 text-amber-50'
-                    : 'border-zinc-200 bg-zinc-50 text-zinc-600 hover:border-zinc-400'
+                    ? 'border-[#5c7da8] bg-[#5c7da8] text-white'
+                    : 'border-zinc-200 bg-zinc-50 text-zinc-600 hover:border-[#8fa9c9]'
                 }`}
               >
                 {opt}
@@ -192,9 +192,9 @@ export function PriorityRankingEditor({
         tag => !(STYLE_PREFERENCE_OPTIONS as readonly string[]).includes(tag),
       );
       return (
-        <div className="mt-2 space-y-2 border-t border-zinc-100 pt-2">
-          <div className="flex flex-wrap gap-1.5">
-            <span className="self-center text-[10px] font-medium text-zinc-500">风格喜好（多选）：</span>
+        <div className="mt-2.5 space-y-2.5 border-t border-zinc-100 pt-2.5">
+          <div className="flex flex-wrap gap-2">
+            <span className="self-center text-xs font-medium text-zinc-500">风格喜好（多选）：</span>
             {STYLE_PREFERENCE_OPTIONS.map(opt => {
               const active = selected.includes(opt);
               return (
@@ -203,10 +203,10 @@ export function PriorityRankingEditor({
                   type="button"
                   disabled={disabled}
                   onClick={() => toggleMulti('styleTags', opt, 12)}
-                  className={`rounded-full border px-2.5 py-0.5 text-[11px] transition ${
+                  className={`rounded-full border px-3 py-1 text-xs transition sm:text-[13px] ${
                     active
-                      ? 'border-zinc-900 bg-zinc-900 text-amber-50'
-                      : 'border-zinc-200 bg-zinc-50 text-zinc-600 hover:border-zinc-400'
+                      ? 'border-[#5c7da8] bg-[#5c7da8] text-white'
+                      : 'border-zinc-200 bg-zinc-50 text-zinc-600 hover:border-[#8fa9c9]'
                   }`}
                 >
                   {opt}
@@ -219,13 +219,13 @@ export function PriorityRankingEditor({
                 type="button"
                 disabled={disabled}
                 onClick={() => toggleMulti('styleTags', tag, 12)}
-                className="rounded-full border border-orange-300 bg-orange-50 px-2.5 py-0.5 text-[11px] font-medium text-orange-800"
+                className="rounded-full border border-orange-300 bg-orange-50 px-3 py-1 text-xs font-medium text-orange-800 sm:text-[13px]"
               >
                 {tag} ×
               </button>
             ))}
           </div>
-          <div className="flex gap-1.5">
+          <div className="flex gap-2">
             <input
               type="text"
               maxLength={16}
@@ -239,13 +239,13 @@ export function PriorityRankingEditor({
                 }
               }}
               placeholder="补充其他风格，如：知识分子风 / 甜酷"
-              className="min-w-0 flex-1 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1 text-[11px] text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-400 focus:bg-white focus:outline-none"
+              className="min-w-0 flex-1 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-1.5 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-400 focus:bg-white focus:outline-none sm:text-[13px]"
             />
             <button
               type="button"
               disabled={disabled || !customStyleInput.trim()}
               onClick={addCustomStyleTag}
-              className="rounded-lg border border-zinc-300 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-40"
+              className="rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-40 sm:text-[13px]"
             >
               添加
             </button>
@@ -257,8 +257,8 @@ export function PriorityRankingEditor({
     if (key === 'value') {
       const current = preferences.budgetRange ?? null;
       return (
-        <div className="mt-2 flex flex-wrap gap-1.5 border-t border-zinc-100 pt-2">
-          <span className="self-center text-[10px] font-medium text-zinc-500">心理价位（单选）：</span>
+        <div className="mt-2.5 flex flex-wrap gap-2 border-t border-zinc-100 pt-2.5">
+          <span className="self-center text-xs font-medium text-zinc-500">心理价位（单选）：</span>
           {BUDGET_PREFERENCE_OPTIONS.map(opt => {
             const active = current === opt;
             return (
@@ -267,10 +267,10 @@ export function PriorityRankingEditor({
                 type="button"
                 disabled={disabled}
                 onClick={() => updatePrefs({ budgetRange: active ? null : opt })}
-                className={`rounded-full border px-2.5 py-0.5 text-[11px] transition ${
+                className={`rounded-full border px-3 py-1 text-xs transition sm:text-[13px] ${
                   active
-                    ? 'border-zinc-900 bg-zinc-900 text-amber-50'
-                    : 'border-zinc-200 bg-zinc-50 text-zinc-600 hover:border-zinc-400'
+                    ? 'border-[#5c7da8] bg-[#5c7da8] text-white'
+                    : 'border-zinc-200 bg-zinc-50 text-zinc-600 hover:border-[#8fa9c9]'
                 }`}
               >
                 {opt}
@@ -285,54 +285,54 @@ export function PriorityRankingEditor({
   }
 
   return (
-    <div className="space-y-3 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-4">
+    <div className="space-y-3.5 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-5">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
-          <h3 className="text-sm font-bold text-zinc-900">
-            买前评分权重排序与偏好 <span className="text-xs font-semibold text-orange-600">（必选）</span>
+          <h3 className="text-base font-bold text-zinc-900 sm:text-lg">
+            买前评分权重排序与偏好 <span className="text-sm font-semibold text-orange-600">（必选）</span>
           </h3>
-          <p className="mt-0.5 text-[11px] text-zinc-600">{helperText}</p>
+          <p className="mt-1 text-xs text-zinc-600 sm:text-sm">{helperText}</p>
         </div>
         {showStatusBadge ? (
           !hasSavedRanking ? (
-            <span className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-[11px] font-medium text-amber-800">
+            <span className="rounded-full border border-amber-300 bg-amber-50 px-3 py-1 text-xs font-medium text-amber-800">
               待保存个性化排序（当前为默认顺序）
             </span>
           ) : (
-            <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-medium text-emerald-800">
+            <span className="rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-800">
               已启用个性化权重
             </span>
           )
         ) : null}
       </div>
 
-      <ol className="space-y-2" aria-label="评分指标优先级排序与偏好">
+      <ol className="space-y-2.5" aria-label="评分指标优先级排序与偏好">
         {value.map((key, idx) => {
           const meta = SCORE_DIMENSION_META[key];
           const weightPct = RANK_WEIGHT_LADDER[idx] ?? 0;
           return (
             <li
               key={key}
-              className="rounded-xl border border-zinc-200 bg-white px-3 py-2.5 shadow-xs"
+              className="rounded-xl border border-zinc-200 bg-white px-4 py-3 shadow-xs"
             >
               <div className="flex items-center gap-3">
-                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-xs font-bold text-white">
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#5c7da8] text-sm font-bold text-white">
                   {idx + 1}
                 </span>
                 <div className="min-w-0 flex-1">
-                  <div className="text-xs font-bold text-zinc-900">{meta.label}</div>
-                  <div className="truncate text-[11px] text-zinc-500">{meta.description}</div>
+                  <div className="text-sm font-bold text-zinc-900 sm:text-[15px]">{meta.label}</div>
+                  <div className="truncate text-xs text-zinc-500 sm:text-[13px]">{meta.description}</div>
                 </div>
-                <span className="shrink-0 rounded-full bg-orange-50 px-2.5 py-0.5 text-xs font-bold text-orange-700">
+                <span className="shrink-0 rounded-full bg-orange-50 px-3 py-0.5 text-sm font-bold text-orange-700">
                   {weightPct}%
                 </span>
-                <div className="flex shrink-0 items-center gap-1">
+                <div className="flex shrink-0 items-center gap-1.5">
                   <button
                     type="button"
                     disabled={disabled || idx === 0}
                     onClick={() => moveItem(idx, -1)}
                     aria-label={`将「${meta.label}」上移`}
-                    className="rounded-lg border border-zinc-300 bg-white px-2 py-1 text-xs font-semibold text-zinc-700 hover:bg-zinc-100 disabled:opacity-30"
+                    className="rounded-lg border border-zinc-300 bg-white px-2.5 py-1 text-sm font-semibold text-zinc-700 hover:bg-zinc-100 disabled:opacity-30"
                   >
                     ↑
                   </button>
@@ -341,7 +341,7 @@ export function PriorityRankingEditor({
                     disabled={disabled || idx === value.length - 1}
                     onClick={() => moveItem(idx, 1)}
                     aria-label={`将「${meta.label}」下移`}
-                    className="rounded-lg border border-zinc-300 bg-white px-2 py-1 text-xs font-semibold text-zinc-700 hover:bg-zinc-100 disabled:opacity-30"
+                    className="rounded-lg border border-zinc-300 bg-white px-2.5 py-1 text-sm font-semibold text-zinc-700 hover:bg-zinc-100 disabled:opacity-30"
                   >
                     ↓
                   </button>

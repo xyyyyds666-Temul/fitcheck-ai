@@ -574,8 +574,8 @@ test('zhipu & dashscope providers, BYOK zero-persistence in DB, and DAILY_LIVE_V
     assert.equal(rejectedBurst.length, 3, '3 excess concurrent requests blocked');
     assert.equal(
       captured.length - callsBeforeBurst,
-      2,
-      'upstream HTTP fetch fired strictly twice under concurrent burst',
+      4,
+      '2 fulfilled analyses x 2 VLM stages (extraction + director) fired strictly 4 times',
     );
 
     // Supplying user's own BYOK key bypasses server cap cleanly

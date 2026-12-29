@@ -6,16 +6,43 @@
   --text-primary: #18181b;
   --text-secondary: #52525b;
   --border-subtle: #e4e4e7;
-  --accent: #18181b;
+  --accent: #5c7da8;
+  --accent-hover: #4b6a94;
+  --accent-soft: #edf2f9;
+  --accent-border: #c9d7ea;
+  --accent-ink: #3b5577;
   --accent-warm: #c2410c;
+}
+
+html {
+  background-color: var(--bg-canvas);
 }
 
 html,
 body {
-  background-color: var(--bg-canvas);
   color: var(--text-primary);
   font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
   -webkit-font-smoothing: antialiased;
+}
+
+body {
+  position: relative;
+  isolation: isolate;
+  background-color: transparent;
+}
+
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-image: url("/images/bg-paradise-pattern.jpg");
+  background-repeat: repeat;
+  background-size: 460px auto;
+  background-position: top center;
+  mix-blend-mode: multiply;
+  opacity: 0.42;
 }
 
 dialog:modal {
@@ -34,6 +61,6 @@ select:focus-visible,
 textarea:focus-visible,
 button:focus-visible,
 a:focus-visible {
-  outline: 2px solid #18181b;
+  outline: 2px solid #5c7da8;
   outline-offset: 2px;
 }

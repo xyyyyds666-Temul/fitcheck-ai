@@ -8,7 +8,7 @@ import { requireApiUser } from '@/lib/auth';
 import { VlmAnalyzerError } from '@/lib/providers/vlm-analyzer';
 import { readBoundedJsonBody, verifySameOriginMutation } from '@/lib/security';
 
-const MAX_ANALYZE_JSON_BYTES = 12 * 1024 * 1024; // 12 MB ceiling for compressed garment + up to 4 size-chart Data URLs
+const MAX_ANALYZE_JSON_BYTES = 24 * 1024 * 1024; // 24 MB ceiling for primary + up to 3 outfit images + up to 4 size-chart Data URLs
 
 const NO_STORE_HEADERS = {
   'Cache-Control': 'no-store, max-age=0',
