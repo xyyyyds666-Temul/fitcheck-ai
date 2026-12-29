@@ -360,9 +360,34 @@ function toAnalysisSummary(row: AnalysisRecordForLook): SerializedLookAnalysisSu
   };
 }
 
+const STYLE_KEYWORD_RULES: ReadonlyArray<{ pattern: RegExp; tag: string }> = [
+  { pattern: /学院/, tag: '学院风' },
+  { pattern: /韩系温柔|韩系/, tag: '韩系温柔' },
+  { pattern: /法式慵懒|法式/, tag: '法式慵懒' },
+  { pattern: /美式复古|美式/, tag: '美式复古' },
+  { pattern: /港风复古|港风/, tag: '港风复古' },
+  { pattern: /新中式|中式/, tag: '新中式' },
+  { pattern: /千禧|y2k/i, tag: '千禧Y2K' },
+  { pattern: /森系|森女|文艺/, tag: '森系文艺' },
+  { pattern: /运动休闲|运动/, tag: '运动休闲' },
+  { pattern: /日常通勤|通勤/, tag: '日常通勤' },
+  { pattern: /职场干练|职场|OL/i, tag: '职场干练' },
+  { pattern: /极简高级|极简|静奢/, tag: '极简高级' },
+  { pattern: /街头工装|工装|街头/, tag: '街头工装' },
+  { pattern: /甜酷/, tag: '甜酷风' },
+  { pattern: /公主裙|公主风|洛丽塔/, tag: '公主风' },
+  { pattern: /小香风/, tag: '小香风' },
+  { pattern: /赫本风/, tag: '赫本风' },
+  { pattern: /知识分子/, tag: '知识分子风' },
+  { pattern: /温柔/, tag: '温柔风' },
+  { pattern: /复古/, tag: '复古风' },
+  { pattern: /日系/, tag: '日系风' },
+];
+
 function extractTagsFromAnalyses(
   analyses: AnalysisRecordForLook[],
   verdict: LookVerdict,
+  extraText = '',
 ): string[] {
   const tags: string[] = [];
   const seen = new Set<string>();
@@ -373,6 +398,28 @@ function extractTagsFromAnalyses(
     seen.add(cleaned);
     tags.push(cleaned);
   };
+
+  // First extract aesthetic style keywords (e.g. 学院风 / 法式慵懒 / 韩系温柔) from look title, slot labels & analyses
+  const combinedTextParts = [extraText];
+  for (const row of analyses) {
+    if (row.title) combinedTextParts.push(row.title);
+    try {
+      const report = JSON.parse(row.fitReportJson) as {
+        summaryHeadline?: unknown;
+        directorVerdict?: unknown;
+      };
+      if (typeof report?.summaryHeadline === 'string') combinedTextParts.push(report.summaryHeadline);
+      if (typeof report?.directorVerdict === 'string') combinedTextParts.push(report.directorVerdict);
+    } catch {
+      // Ignore malformed fitReportJson.
+    }
+  }
+  const combinedText = combinedTextParts.join(' ');
+  for (const rule of STYLE_KEYWORD_RULES) {
+    if (rule.pattern.test(combinedText)) {
+      push(verdict === 'eliminate' ? `避雷${rule.tag}` : rule.tag);
+    }
+  }
 
   for (const row of analyses) {
     let specs: {
@@ -759,8 +806,15 @@ export async function updateUserLook(
     };
     const addedTags: string[] = [];
 
-    if (profile && feedbackVerdict && analyses.length > 0) {
-      const candidateTags = extractTagsFromAnalyses(analyses, feedbackVerdict);
+    if (profile && feedbackVerdict) {
+      const slotLabelsText = Object.values(slots)
+        .map((s) => s?.label ?? '')
+        .join(' ');
+      const candidateTags = extractTagsFromAnalyses(
+        analyses,
+        feedbackVerdict,
+        `${updatedLookRow.title} ${slotLabelsText}`,
+      );
       const targetKey = feedbackVerdict === 'favorite' ? 'liked' : 'avoid';
       const existingList = targetKey === 'liked' ? prevMemory.liked : prevMemory.avoid;
       const existingSet = new Set(existingList);

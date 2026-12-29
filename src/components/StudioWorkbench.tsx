@@ -287,6 +287,22 @@ export function StudioWorkbench({
   // Save to PK modal
   const [showSaveModal, setShowSaveModal] = useState(false);
   const [showPosterModal, setShowPosterModal] = useState(false);
+  const [showZoomModal, setShowZoomModal] = useState(false);
+  const [zoomScale, setZoomScale] = useState<1 | 1.5 | 2>(1);
+
+  useEffect(() => {
+    if (!showZoomModal) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowZoomModal(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [showZoomModal]);
   const [saveTitle, setSaveTitle] = useState('');
   const [savePlatform, setSavePlatform] = useState<string>('淘宝');
   const [savePrice, setSavePrice] = useState('');
@@ -481,6 +497,7 @@ export function StudioWorkbench({
             setGarmentToAnalysisMap({});
             setTryOnSnapshotMap({});
             setShowPosterModal(false);
+            setShowZoomModal(false);
             setSlotPrices({});
             setSkippedPriceIds({});
             setSizeChartDataUrls([]);
@@ -1672,8 +1689,67 @@ export function StudioWorkbench({
           </div>
         </div>
 
-        {/* Main stage + Right vertical dropzone slots (Figure 3 / 4) */}
-        <div className="flex flex-1 gap-3">
+        {/* Main stage + Left quick toolbar (MIRRA style) + Right vertical dropzone slots */}
+        <div className="flex flex-1 gap-2.5 sm:gap-3">
+          {/* Left vertical icon toolbar */}
+          <div
+            className="flex w-10 shrink-0 flex-col items-center justify-center gap-2.5 sm:w-11"
+            aria-label="图像快捷工具栏"
+          >
+            <button
+              type="button"
+              disabled={!displayedStageUrl}
+              onClick={() => {
+                setZoomScale(1);
+                setShowZoomModal(true);
+              }}
+              title="放大查看穿搭图"
+              aria-label="放大查看穿搭图"
+              className="flex h-10 w-10 items-center justify-center rounded-xl border border-zinc-200 bg-white text-zinc-600 shadow-xs transition hover:border-[#8fa9c9] hover:bg-[#edf2f9] hover:text-[#3b5577] disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.9"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="h-5 w-5"
+                aria-hidden="true"
+              >
+                <circle cx="11" cy="11" r="7" />
+                <line x1="20" y1="20" x2="16.2" y2="16.2" />
+                <line x1="11" y1="8" x2="11" y2="14" />
+                <line x1="8" y1="11" x2="14" y2="11" />
+              </svg>
+            </button>
+
+            <button
+              type="button"
+              disabled={!displayedStageUrl}
+              onClick={() => setShowPosterModal(true)}
+              title="导出穿搭海报"
+              aria-label="导出穿搭海报"
+              className="flex h-10 w-10 items-center justify-center rounded-xl border border-zinc-200 bg-white text-zinc-600 shadow-xs transition hover:border-[#8fa9c9] hover:bg-[#edf2f9] hover:text-[#3b5577] disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.9"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="h-5 w-5"
+                aria-hidden="true"
+              >
+                <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
+                <circle cx="12" cy="13" r="4" />
+              </svg>
+            </button>
+          </div>
+
           {/* Preview Canvas */}
           <div className="relative flex min-h-[620px] flex-1 items-center justify-center overflow-hidden rounded-2xl border border-zinc-200 bg-[#f2efea] p-3">
             {displayedStageUrl ? (
@@ -1838,16 +1914,6 @@ export function StudioWorkbench({
             </button>
           ) : null}
         </div>
-
-        {/* Magazine hang-tag poster export (instant 3-color sticker switch + mobile/desktop save) */}
-        <button
-          type="button"
-          disabled={!displayedStageUrl}
-          onClick={() => setShowPosterModal(true)}
-          className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl border border-[#c9d7ea] bg-[#edf2f9] py-2 text-xs font-semibold text-[#3b5577] transition hover:border-[#8fa9c9] hover:bg-[#e3ebf6] disabled:opacity-45"
-        >
-          <span>导出杂志穿搭海报（酒红 / 雾霾蓝 / 柔雾紫贴纸换色）</span>
-        </button>
 
         {/* Persisted local try-on thumbnail strip — every generated image stays right here for instant 1-click preview */}
         {localTryOnRecords.length > 0 ? (
@@ -2562,6 +2628,96 @@ export function StudioWorkbench({
           });
         })()}
       />
+
+      {showZoomModal && displayedStageUrl ? (
+        <div
+          className="fixed inset-0 z-50 flex flex-col bg-black/85 p-3 backdrop-blur-xs sm:p-5"
+          role="dialog"
+          aria-modal="true"
+          aria-label="放大查看穿搭图"
+          onClick={() => setShowZoomModal(false)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setShowZoomModal(false);
+          }}
+        >
+          <div
+            className="mx-auto mb-3 flex w-full max-w-5xl flex-wrap items-center justify-between gap-2"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-1.5 rounded-full bg-white/15 p-1 text-xs font-medium text-white backdrop-blur-xs">
+              {([1, 1.5, 2] as const).map((level) => (
+                <button
+                  key={level}
+                  type="button"
+                  onClick={() => setZoomScale(level)}
+                  className={`rounded-full px-3 py-1 transition ${
+                    zoomScale === level ? 'bg-[#5c7da8] text-white' : 'text-white/80 hover:text-white'
+                  }`}
+                >
+                  {level}×
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-2">
+              {resultImageUrl ? (
+                <div className="flex items-center gap-0.5 rounded-full bg-white/15 p-1 text-xs font-medium text-white backdrop-blur-xs">
+                  <button
+                    type="button"
+                    onClick={() => setShowOriginalAvatar(false)}
+                    className={`rounded-full px-3 py-1 transition ${
+                      !showOriginalAvatar ? 'bg-[#5c7da8] text-white' : 'text-white/80 hover:text-white'
+                    }`}
+                  >
+                    试穿效果
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowOriginalAvatar(true)}
+                    className={`rounded-full px-3 py-1 transition ${
+                      showOriginalAvatar ? 'bg-[#5c7da8] text-white' : 'text-white/80 hover:text-white'
+                    }`}
+                  >
+                    原形象
+                  </button>
+                </div>
+              ) : null}
+
+              <button
+                type="button"
+                autoFocus
+                onClick={() => setShowZoomModal(false)}
+                aria-label="关闭大图预览"
+                className="flex h-9 w-9 items-center justify-center rounded-full bg-white/20 text-lg text-white transition hover:bg-white/30"
+              >
+                ×
+              </button>
+            </div>
+          </div>
+
+          <div
+            className="flex flex-1 items-center justify-center overflow-auto"
+            onClick={() => setShowZoomModal(false)}
+          >
+            <img
+              src={displayedStageUrl}
+              alt={resultImageUrl && !showOriginalAvatar ? '试穿成片大图' : '专属试衣形象大图'}
+              onClick={(e) => {
+                e.stopPropagation();
+                setZoomScale((prev) => (prev === 1 ? 1.5 : prev === 1.5 ? 2 : 1));
+              }}
+              style={
+                zoomScale === 1
+                  ? undefined
+                  : { width: `${zoomScale * 100}%`, maxWidth: 'none', maxHeight: 'none' }
+              }
+              className={`cursor-zoom-in rounded-2xl object-contain shadow-2xl transition-all duration-200 ${
+                zoomScale === 1 ? 'max-h-[82vh] w-auto max-w-full' : 'h-auto shrink-0'
+              }`}
+            />
+          </div>
+        </div>
+      ) : null}
 
       <ApiErrorDiagnosisModal
         open={showErrorModal && Boolean(errorMessage)}

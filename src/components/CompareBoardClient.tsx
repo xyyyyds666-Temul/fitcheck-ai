@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ACCOUNT_LIFECYCLE_CHANNEL,
   type AccountLifecycleMessage,
@@ -17,6 +17,17 @@ import {
   buildLookSummaryMetrics,
 } from '@/lib/looks-shared';
 import { TRYON_SLOT_KEYS, TRYON_SLOT_LABELS } from '@/lib/tryon-shared';
+
+interface PkRecommendationView {
+  winnerLookId: string;
+  headline: string;
+  confidence: 'high' | 'medium' | 'low';
+  reasons: string[];
+  othersComparison: Array<{ lookId: string; note: string }>;
+  dataWarning: string;
+  source: 'live_llm' | 'mock' | 'rule_fallback';
+  degraded: boolean;
+}
 
 interface CompareBoardClientProps {
   userId: string;
@@ -49,6 +60,9 @@ export function CompareBoardClient({ userId, initialLooks }: CompareBoardClientP
   const [busyLookId, setBusyLookId] = useState<string | null>(null);
   const [editingGroupLookId, setEditingGroupLookId] = useState<string | null>(null);
   const [editingGroupValue, setEditingGroupValue] = useState('');
+  const [pkRecommendation, setPkRecommendation] = useState<PkRecommendationView | null>(null);
+  const [recommending, setRecommending] = useState(false);
+  const recommendSeqRef = useRef(0);
 
   const [feedback, setFeedback] = useState<{
     tone: 'success' | 'info' | 'error';
@@ -138,8 +152,41 @@ export function CompareBoardClient({ userId, initialLooks }: CompareBoardClientP
     return selectedIds.map((id) => byId.get(id)).filter((l): l is SerializedTryOnLook => Boolean(l));
   }, [looks, selectedIds]);
 
+  async function handleAiRecommend() {
+    if (recommending || selectedLooks.length < MIN_PK_SELECTION) return;
+    const reqSeq = ++recommendSeqRef.current;
+    const targetKey = selectedLooks.map((l) => l.id).join('|');
+    setRecommending(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/looks/recommend', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lookIds: selectedLooks.map((l) => l.id) }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        message?: string;
+        recommendation?: PkRecommendationView;
+      };
+      if (recommendSeqRef.current !== reqSeq) return;
+      if (!res.ok || !data.ok || !data.recommendation) {
+        setFeedback({ tone: 'error', text: data.message ?? 'AI 综合推荐失败，请稍后重试。' });
+        return;
+      }
+      if (selectedIds.join('|') !== targetKey) return;
+      setPkRecommendation(data.recommendation);
+    } catch {
+      if (recommendSeqRef.current !== reqSeq) return;
+      setFeedback({ tone: 'error', text: '网络请求失败，请稍后重试。' });
+    } finally {
+      if (recommendSeqRef.current === reqSeq) setRecommending(false);
+    }
+  }
+
   function toggleSelectForPk(lookId: string) {
     setFeedback(null);
+    setPkRecommendation(null);
     setSelectedIds((prev) => {
       if (prev.includes(lookId)) {
         const next = prev.filter((id) => id !== lookId);
@@ -182,6 +229,8 @@ export function CompareBoardClient({ userId, initialLooks }: CompareBoardClientP
       }
 
       setLooks((prev) => prev.map((item) => (item.id === look.id ? data.look! : item)));
+      recommendSeqRef.current += 1;
+      setPkRecommendation(null);
 
       if (nextFavorite) {
         if (!data.hasBodyProfile) {
@@ -235,6 +284,8 @@ export function CompareBoardClient({ userId, initialLooks }: CompareBoardClientP
       }
 
       setLooks((prev) => prev.map((item) => (item.id === look.id ? data.look! : item)));
+      recommendSeqRef.current += 1;
+      setPkRecommendation(null);
 
       if (!data.hasBodyProfile) {
         setFeedback({
@@ -279,6 +330,8 @@ export function CompareBoardClient({ userId, initialLooks }: CompareBoardClientP
       }
 
       setLooks((prev) => prev.map((item) => (item.id === look.id ? data.look! : item)));
+      recommendSeqRef.current += 1;
+      setPkRecommendation(null);
       setEditingGroupLookId(null);
       setEditingGroupValue('');
       setFeedback({ tone: 'success', text: '已更新 PK 分组名称。' });
@@ -324,6 +377,8 @@ export function CompareBoardClient({ userId, initialLooks }: CompareBoardClientP
       }
 
       setLooks((prev) => prev.filter((item) => item.id !== look.id));
+      recommendSeqRef.current += 1;
+      setPkRecommendation(null);
       setSelectedIds((prev) => {
         const next = prev.filter((id) => id !== look.id);
         if (next.length < MIN_PK_SELECTION) setShowPkPanel(false);
@@ -449,28 +504,100 @@ export function CompareBoardClient({ userId, initialLooks }: CompareBoardClientP
                 从效果图、平台价格、推荐尺码、毒舌避雷与衣橱百搭分五个维度直接拍板
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowPkPanel(false)}
-              className="rounded-lg border border-zinc-300 px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
-            >
-              收起擂台
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={recommending || selectedLooks.length < MIN_PK_SELECTION}
+                onClick={() => void handleAiRecommend()}
+                className="rounded-lg bg-[#5c7da8] px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-[#4b6a94] disabled:cursor-not-allowed disabled:bg-[#c6d3e4]"
+              >
+                {recommending ? 'AI 评估中...' : 'AI 帮我选最优'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowPkPanel(false)}
+                className="rounded-lg border border-zinc-300 px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
+              >
+                收起擂台
+              </button>
+            </div>
           </div>
+
+          {pkRecommendation ? (
+            <div className="mb-5 rounded-xl border border-[#c9d7ea] bg-[#edf2f9]/85 p-4 text-xs text-zinc-800">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="rounded-full bg-[#5c7da8] px-2.5 py-0.5 text-[11px] font-bold text-white">
+                    AI 推荐结论
+                  </span>
+                  <span className="text-sm font-bold text-[#2b4260]">
+                    {pkRecommendation.headline}
+                  </span>
+                </div>
+                <span className="rounded-full border border-[#c9d7ea] bg-white px-2.5 py-0.5 text-[11px] font-medium text-[#3b5577]">
+                  {pkRecommendation.degraded
+                    ? '已切换基础规则评分'
+                    : pkRecommendation.source === 'mock'
+                      ? '规则引擎演示'
+                      : 'AI 综合拍板'}
+                  {' · '}
+                  把握度
+                  {pkRecommendation.confidence === 'high'
+                    ? '高'
+                    : pkRecommendation.confidence === 'medium'
+                      ? '中'
+                      : '低'}
+                </span>
+              </div>
+
+              <ul className="mt-2.5 space-y-1 text-xs leading-relaxed text-zinc-700">
+                {pkRecommendation.reasons.map((reason, idx) => (
+                  <li key={`rec-reason-${idx}`}>• {reason}</li>
+                ))}
+              </ul>
+
+              {pkRecommendation.othersComparison.length > 0 ? (
+                <div className="mt-2.5 flex flex-wrap gap-2 border-t border-[#d8e3f2] pt-2.5">
+                  {pkRecommendation.othersComparison.map((other) => {
+                    const target = selectedLooks.find((l) => l.id === other.lookId);
+                    const label = target ? target.title.slice(0, 14) : '其他方案';
+                    return (
+                      <span
+                        key={other.lookId}
+                        className="rounded-lg bg-white/85 px-2.5 py-1 text-[11px] text-zinc-600"
+                      >
+                        <strong className="font-semibold text-zinc-800">{label}：</strong>
+                        {other.note}
+                      </span>
+                    );
+                  })}
+                </div>
+              ) : null}
+
+              {pkRecommendation.dataWarning ? (
+                <p className="mt-2.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900">
+                  {pkRecommendation.dataWarning}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
 
           <div className={`grid gap-4 ${pkGridColsClass}`}>
             {selectedLooks.map((look) => {
               const imgUrl = localImages[look.localImageKey];
               const metrics = buildLookSummaryMetrics(look);
+              const isAiWinner = pkRecommendation?.winnerLookId === look.id;
               return (
                 <article
                   key={`pk-${look.id}`}
                   className={`flex flex-col overflow-hidden rounded-xl border ${
-                    look.isFavorite
-                      ? 'border-rose-400 ring-2 ring-rose-100'
-                      : look.verdict === 'eliminate'
-                        ? 'border-zinc-300 bg-zinc-50/70 opacity-85'
-                        : 'border-zinc-200 bg-white'
+                    isAiWinner
+                      ? 'border-[#5c7da8] ring-2 ring-[#c9d7ea] bg-white shadow-sm'
+                      : look.isFavorite
+                        ? 'border-rose-400 ring-2 ring-rose-100'
+                        : look.verdict === 'eliminate'
+                          ? 'border-zinc-300 bg-zinc-50/70 opacity-85'
+                          : 'border-zinc-200 bg-white'
                   }`}
                 >
                   <div className="relative flex h-64 items-center justify-center bg-zinc-50 p-2">
@@ -488,6 +615,11 @@ export function CompareBoardClient({ userId, initialLooks }: CompareBoardClientP
                       </div>
                     )}
                     <div className="absolute left-2 top-2 flex flex-wrap gap-1">
+                      {isAiWinner ? (
+                        <span className="rounded-md bg-[#5c7da8] px-2 py-0.5 text-[10px] font-bold text-white shadow-xs">
+                          AI 推荐首选
+                        </span>
+                      ) : null}
                       {look.platformTag ? (
                         <span className="rounded-md bg-[#5c7da8]/90 px-2 py-0.5 text-[10px] font-semibold text-white">
                           {look.platformTag}
