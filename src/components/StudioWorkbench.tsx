@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { type ClipboardEvent, type DragEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiErrorDiagnosisModal } from '@/components/ApiErrorDiagnosisModal';
+import { OutfitPosterModal } from '@/components/OutfitPosterModal';
 import type { SerializedGarmentAnalysis } from '@/lib/analyze';
 import {
   type ErrorDiagnosisItem,
@@ -285,6 +286,7 @@ export function StudioWorkbench({
 
   // Save to PK modal
   const [showSaveModal, setShowSaveModal] = useState(false);
+  const [showPosterModal, setShowPosterModal] = useState(false);
   const [saveTitle, setSaveTitle] = useState('');
   const [savePlatform, setSavePlatform] = useState<string>('淘宝');
   const [savePrice, setSavePrice] = useState('');
@@ -478,6 +480,7 @@ export function StudioWorkbench({
             setTryOnToAnalysisMap({});
             setGarmentToAnalysisMap({});
             setTryOnSnapshotMap({});
+            setShowPosterModal(false);
             setSlotPrices({});
             setSkippedPriceIds({});
             setSizeChartDataUrls([]);
@@ -1836,6 +1839,16 @@ export function StudioWorkbench({
           ) : null}
         </div>
 
+        {/* Magazine hang-tag poster export (instant 3-color sticker switch + mobile/desktop save) */}
+        <button
+          type="button"
+          disabled={!displayedStageUrl}
+          onClick={() => setShowPosterModal(true)}
+          className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl border border-[#c9d7ea] bg-[#edf2f9] py-2 text-xs font-semibold text-[#3b5577] transition hover:border-[#8fa9c9] hover:bg-[#e3ebf6] disabled:opacity-45"
+        >
+          <span>导出杂志穿搭海报（酒红 / 雾霾蓝 / 柔雾紫贴纸换色）</span>
+        </button>
+
         {/* Persisted local try-on thumbnail strip — every generated image stays right here for instant 1-click preview */}
         {localTryOnRecords.length > 0 ? (
           <div className="mt-3 border-t border-zinc-100 pt-2.5">
@@ -2510,6 +2523,45 @@ export function StudioWorkbench({
           </div>
         </div>
       ) : null}
+
+      <OutfitPosterModal
+        open={showPosterModal}
+        onClose={() => setShowPosterModal(false)}
+        personImageUrl={displayedStageUrl}
+        defaultLookLabel={`LOOK ${String(Math.max(1, localTryOnRecords.length)).padStart(2, '0')}`}
+        items={(() => {
+          if (equippedList.length > 0) {
+            return equippedList.map(({ slot, item }) => {
+              const rawPrice = slotPrices[item.id];
+              const parsed = rawPrice !== undefined ? Number(rawPrice) : NaN;
+              return {
+                slotLabel: slot.short,
+                name: item.name,
+                priceYuan: Number.isFinite(parsed) && parsed > 0 ? parsed : null,
+                imageUrl: item.imageDataUrl,
+              };
+            });
+          }
+          const savedSnap = currentLocalKey ? tryOnSnapshotMap[currentLocalKey] : undefined;
+          if (!savedSnap) return [];
+          const allGarments = [...libraryItems, ...dailyWardrobeCards];
+          return STUDIO_SLOTS.flatMap((slot) => {
+            const snapItem = savedSnap.slots[slot.key];
+            if (!snapItem) return [];
+            const liveGarment = allGarments.find((g) => g.id === snapItem.id);
+            const rawPrice = savedSnap.prices[snapItem.id];
+            const parsed = rawPrice !== undefined ? Number(rawPrice) : NaN;
+            return [
+              {
+                slotLabel: slot.short,
+                name: liveGarment?.name ?? snapItem.name,
+                priceYuan: Number.isFinite(parsed) && parsed > 0 ? parsed : null,
+                imageUrl: liveGarment?.imageDataUrl ?? null,
+              },
+            ];
+          });
+        })()}
+      />
 
       <ApiErrorDiagnosisModal
         open={showErrorModal && Boolean(errorMessage)}
