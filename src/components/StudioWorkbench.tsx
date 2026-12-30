@@ -1445,7 +1445,7 @@ export function StudioWorkbench({
             {
               key: 'report' as const,
               label: '穿搭测评',
-              badge: activeAnalysis && !unlinkedTryOnSelected ? '就绪' : null,
+              badge: null,
               badgeClass: 'bg-emerald-100 text-emerald-800',
             },
           ] as const
