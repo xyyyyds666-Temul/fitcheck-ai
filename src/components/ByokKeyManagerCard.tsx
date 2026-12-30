@@ -105,7 +105,7 @@ export function ByokKeyManagerCard({ userId }: ByokKeyManagerCardProps) {
   return (
     <section
       id="byok-key-manager"
-      className="rounded-3xl border border-zinc-200 bg-white p-6 shadow-xs sm:p-8"
+      className="rounded-3xl border border-zinc-200 bg-white p-4 shadow-xs sm:p-8"
     >
       <div className="space-y-2 border-b border-zinc-100 pb-5">
         <div className="flex flex-wrap items-center gap-2.5">
@@ -136,16 +136,16 @@ export function ByokKeyManagerCard({ userId }: ByokKeyManagerCardProps) {
           <div className="font-bold text-amber-950">试穿生图 / 叠穿通道（图片合成）</div>
           <p className="text-amber-900">
             统一使用 <strong>火山方舟 doubao-seedream-5-0-pro-260628</strong>（支持叠穿/配饰，服务端环境变量{' '}
-            <code className="rounded bg-white/80 px-1.5 py-0.5 text-xs sm:text-[13px]">TRYON_VOLCENGINE_API_KEY</code>
+            <code className="break-all rounded bg-white/80 px-1.5 py-0.5 text-xs sm:text-[13px]">TRYON_VOLCENGINE_API_KEY</code>
             ）。普通用户直接填入本页第 2 栏即可（仅存本机浏览器）。
           </p>
         </div>
       </div>
 
       {/* Two isolated key input cards */}
-      <div className="mt-6 grid gap-5 md:grid-cols-2">
+      <div className="mt-6 grid gap-4 sm:gap-5 md:grid-cols-2">
         {/* VLM key card */}
-        <div className="flex flex-col space-y-3.5 rounded-2xl border border-zinc-200 bg-zinc-50/60 p-5">
+        <div className="flex min-w-0 flex-col space-y-3.5 rounded-2xl border border-zinc-200 bg-zinc-50/60 p-4 sm:p-5">
           <div className="flex items-center justify-between gap-2">
             <div>
               <h3 className="text-base font-bold text-zinc-900 sm:text-lg">1. 个人识衣 / 尺码表 OCR Key</h3>
@@ -229,7 +229,7 @@ export function ByokKeyManagerCard({ userId }: ByokKeyManagerCardProps) {
         </div>
 
         {/* Try-on key card */}
-        <div className="flex flex-col space-y-3.5 rounded-2xl border border-orange-200 bg-orange-50/30 p-5">
+        <div className="flex min-w-0 flex-col space-y-3.5 rounded-2xl border border-orange-200 bg-orange-50/30 p-4 sm:p-5">
           <div className="flex items-center justify-between gap-2">
             <div>
               <h3 className="text-base font-bold text-zinc-900 sm:text-lg">2. 个人试穿生图 / 叠穿 Key</h3>
@@ -315,7 +315,7 @@ export function ByokKeyManagerCard({ userId }: ByokKeyManagerCardProps) {
         </h3>
 
         {/* Flowchart A: DashScope VLM */}
-        <div className="space-y-3.5 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-5">
+        <div className="space-y-3.5 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-4 sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
             <span className="font-bold text-zinc-900">
               路线 A（仅限识衣 / 尺码表 OCR）：阿里云百炼（qwen-vl-plus）
@@ -365,7 +365,7 @@ export function ByokKeyManagerCard({ userId }: ByokKeyManagerCardProps) {
         </div>
 
         {/* Flowchart B: Volcengine recommended try-on */}
-        <div className="space-y-3.5 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-5">
+        <div className="space-y-3.5 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-4 sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
             <span className="font-bold text-zinc-900">
               路线 B（推荐 · 试穿生图/叠穿）：火山方舟 doubao-seedream-5-0-pro-260628

@@ -336,14 +336,14 @@ export function OnboardingWizardModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#f3efe8]/85 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#f3efe8]/85 p-2.5 backdrop-blur-sm sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="FitCheck AI 首次使用引导"
     >
-      <div className="relative flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-zinc-200/90 bg-white shadow-2xl">
+      <div className="relative flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-zinc-200/90 bg-white shadow-2xl">
         {/* Header: Brand + 3-step indicator */}
-        <div className="border-b border-zinc-100 px-6 pb-5 pt-6 text-center sm:px-8">
+        <div className="border-b border-zinc-100 px-4 pb-4 pt-4 text-center sm:px-8 sm:pb-5 sm:pt-6">
           <div className="inline-flex items-center gap-2">
             <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-zinc-900 text-[11px] font-bold tracking-wider text-amber-50">
               FC
@@ -356,7 +356,7 @@ export function OnboardingWizardModal({
             欢迎你，{username}！只需 4 步建立长期身材记忆、个性化评分权重与专属试衣模特（原图仅存本机浏览器）
           </p>
 
-          <div className="mt-5 flex items-center justify-center gap-2 text-xs sm:gap-4">
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-x-2.5 gap-y-2 text-[11px] sm:mt-5 sm:gap-4 sm:text-xs">
             {(
               [
                 { num: 1, label: '上传照片' },
@@ -395,7 +395,7 @@ export function OnboardingWizardModal({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto px-6 py-6 sm:px-8">
+        <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-8 sm:py-6">
           {step === 1 ? (
             <div className="space-y-4 text-center">
               <div>
@@ -699,7 +699,7 @@ export function OnboardingWizardModal({
         </div>
 
         {/* Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-100 bg-zinc-50/70 px-6 py-4 sm:px-8">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-zinc-100 bg-zinc-50/70 px-4 py-3 sm:gap-3 sm:px-8 sm:py-4">
           <button
             type="button"
             onClick={handleDismiss}
