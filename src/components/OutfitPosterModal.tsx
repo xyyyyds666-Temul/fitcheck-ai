@@ -61,7 +61,6 @@ interface LoadedAssets {
   personImage: HTMLImageElement | null;
   itemImages: Array<HTMLImageElement | null>;
   personCutoutCanvas: HTMLCanvasElement | null;
-  itemCutoutCanvases: Array<HTMLCanvasElement | null>;
 }
 
 function readPersistedLayout(storageKey: string): PosterLayoutState | null {
@@ -217,7 +216,6 @@ export function OutfitPosterModal({
         lookLabel: lookLabelRef.current,
         personImage: assets.personImage,
         personCutoutCanvas: assets.personCutoutCanvas,
-        itemCutoutCanvases: assets.itemCutoutCanvases,
         portraitMode: portraitModeRef.current,
         items: visibleItems.map((item, idx) => ({
           ...item,
@@ -306,7 +304,6 @@ export function OutfitPosterModal({
             personImage,
             itemImages,
             personCutoutCanvas: null,
-            itemCutoutCanvases: itemImages.map(() => null),
           };
           loadedAssetsRef.current = baseAssets;
           drawWithLayoutRef.current(layoutRef.current, true);
