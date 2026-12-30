@@ -1,6 +1,14 @@
 'use client';
 
-import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   POSTER_HEIGHT,
   POSTER_THEME_LIST,
@@ -353,7 +361,10 @@ export function OutfitPosterModal({
 
     setDraggingId(box.id);
     setNotice(null);
-    bringToFront(box.id);
+    // Keep the person stage behind garment Polaroids and sticky notes so dragging it never covers them.
+    if (box.id !== 'person') {
+      bringToFront(box.id);
+    }
   }
 
   function handleHandlePointerMove(e: ReactPointerEvent<HTMLDivElement>) {
@@ -404,7 +415,45 @@ export function OutfitPosterModal({
     cancelActiveDrag();
     const finalized = layoutRef.current;
     setLayout(finalized);
+    writePersistedLayout(storageKey, finalized);
     drawWithLayout(finalized, true);
+  }
+
+  function handleHandleKeyDown(
+    e: ReactKeyboardEvent<HTMLDivElement>,
+    box: PosterElementBox,
+  ) {
+    if (layoutRef.current.locked) return;
+    const step = e.shiftKey ? 20 : 6;
+    let deltaX = 0;
+    let deltaY = 0;
+    if (e.key === 'ArrowLeft') deltaX = -step;
+    else if (e.key === 'ArrowRight') deltaX = step;
+    else if (e.key === 'ArrowUp') deltaY = -step;
+    else if (e.key === 'ArrowDown') deltaY = step;
+    else return;
+
+    e.preventDefault();
+    const current = layoutRef.current;
+    const origin = current.offsets[box.id] ?? { dx: 0, dy: 0 };
+    const nextOffset = clampPosterOffset(
+      box,
+      { dx: origin.dx + deltaX, dy: origin.dy + deltaY },
+      POSTER_WIDTH,
+      POSTER_HEIGHT,
+    );
+    const nextLayout: PosterLayoutState = {
+      ...current,
+      offsets: {
+        ...current.offsets,
+        [box.id]: nextOffset,
+      },
+    };
+    layoutRef.current = nextLayout;
+    setLayout(nextLayout);
+    writePersistedLayout(storageKey, nextLayout);
+    drawWithLayout(nextLayout, true);
+    setNotice(null);
   }
 
   function handleToggleLock() {
@@ -482,7 +531,7 @@ export function OutfitPosterModal({
       onClick={onClose}
     >
       <div
-        className="flex max-h-[94vh] w-full max-w-5xl flex-col overflow-y-auto rounded-3xl border border-zinc-200 bg-white shadow-xl md:flex-row md:overflow-hidden"
+        className="flex max-h-[92dvh] w-full max-w-5xl flex-col overflow-y-auto rounded-3xl border border-zinc-200 bg-white shadow-xl md:flex-row md:overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Left: Toolbar + interactive 4:5 Polaroid canvas stage */}
@@ -491,7 +540,7 @@ export function OutfitPosterModal({
             <span className="text-xs font-medium text-zinc-600">
               {layout.locked
                 ? '已定格 · 长按海报或点击保存'
-                : '拖动任意拍立得 / 便签调整位置'}
+                : '拖动人物 / 拍立得 / 便签调整位置'}
             </span>
             <div className="flex items-center gap-1.5">
               <button
@@ -570,6 +619,7 @@ export function OutfitPosterModal({
                       onPointerUp={handleHandlePointerUp}
                       onPointerCancel={handleHandlePointerUp}
                       onLostPointerCapture={handleHandlePointerUp}
+                      onKeyDown={(e) => handleHandleKeyDown(e, box)}
                       className={`absolute rounded-sm outline-none transition-shadow ${
                         isDragging
                           ? 'cursor-grabbing bg-[#5c7da8]/10 ring-2 ring-[#5c7da8]'
@@ -584,7 +634,13 @@ export function OutfitPosterModal({
                         touchAction: 'none',
                         zIndex: isDragging ? 99 : idx + 1,
                       }}
-                    />
+                    >
+                      {isDragging ? (
+                        <span className="pointer-events-none absolute left-2 top-2 rounded-full bg-[#3b5577]/90 px-2 py-0.5 text-[10px] font-semibold text-white shadow-xs">
+                          正在拖动 · {box.label}
+                        </span>
+                      ) : null}
+                    </div>
                   );
                 })}
               </div>
@@ -599,7 +655,7 @@ export function OutfitPosterModal({
         </div>
 
         {/* Right: Instant Color Sticker Controls + Save Button */}
-        <div className="flex w-full shrink-0 flex-col justify-between gap-5 border-t border-zinc-100 p-5 md:w-80 md:overflow-y-auto md:border-l md:border-t-0">
+        <div className="flex w-full shrink-0 flex-col justify-between gap-4 border-t border-zinc-100 p-4 sm:gap-5 sm:p-5 md:w-80 md:overflow-y-auto md:border-l md:border-t-0">
           <div className="space-y-5">
             <div className="flex items-start justify-between gap-2">
               <h3 className="text-lg font-bold text-zinc-900">穿搭海报</h3>

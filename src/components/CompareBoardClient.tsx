@@ -63,6 +63,7 @@ export function CompareBoardClient({ userId, initialLooks }: CompareBoardClientP
   const [pkRecommendation, setPkRecommendation] = useState<PkRecommendationView | null>(null);
   const [recommending, setRecommending] = useState(false);
   const recommendSeqRef = useRef(0);
+  const pkCardRefs = useRef<Record<string, HTMLElement | null>>({});
 
   const [feedback, setFeedback] = useState<{
     tone: 'success' | 'info' | 'error';
@@ -407,9 +408,9 @@ export function CompareBoardClient({ userId, initialLooks }: CompareBoardClientP
         : 'sm:grid-cols-2';
 
   return (
-    <main className="mx-auto max-w-6xl space-y-6 px-4 py-8 sm:px-6">
+    <div className="mx-auto max-w-6xl space-y-5 py-2 sm:space-y-6 sm:px-6 sm:py-8">
       {/* Header */}
-      <section className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-xs">
+      <section className="rounded-2xl border border-zinc-200 bg-white p-4 shadow-xs sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
@@ -494,7 +495,7 @@ export function CompareBoardClient({ userId, initialLooks }: CompareBoardClientP
 
       {/* Side-by-side PK Panel */}
       {showPkPanel && selectedLooks.length >= MIN_PK_SELECTION ? (
-        <section className="rounded-2xl border-2 border-[#5c7da8] bg-white p-5 shadow-sm">
+        <section className="rounded-2xl border-2 border-[#5c7da8] bg-white p-4 shadow-sm sm:p-5">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-lg font-bold text-zinc-900">
@@ -582,7 +583,38 @@ export function CompareBoardClient({ userId, initialLooks }: CompareBoardClientP
             </div>
           ) : null}
 
-          <div className={`grid gap-4 ${pkGridColsClass}`}>
+          {/* Mobile-only quick-jump pills & swipe hint for PK rail */}
+          <div className="mb-3 space-y-2 sm:hidden">
+            <p className="text-[11px] font-medium text-zinc-500">
+              左右滑动切换对比（共 {selectedLooks.length} 套）
+            </p>
+            <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              {selectedLooks.map((look, idx) => (
+                <button
+                  key={`pk-jump-${look.id}`}
+                  type="button"
+                  onClick={() =>
+                    pkCardRefs.current[look.id]?.scrollIntoView({
+                      behavior: 'smooth',
+                      inline: 'center',
+                      block: 'nearest',
+                    })
+                  }
+                  className={`inline-flex min-h-[34px] shrink-0 items-center rounded-full border px-3 text-xs font-medium transition ${
+                    pkRecommendation?.winnerLookId === look.id
+                      ? 'border-[#5c7da8] bg-[#5c7da8] text-white'
+                      : 'border-zinc-200 bg-zinc-50 text-zinc-700 active:bg-[#edf2f9]'
+                  }`}
+                >
+                  {idx + 1}. {look.platformTag || look.title.slice(0, 8)}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div
+            className={`no-scrollbar flex gap-3 overflow-x-auto pb-3 snap-x snap-mandatory sm:grid sm:gap-4 sm:overflow-visible sm:pb-0 ${pkGridColsClass}`}
+          >
             {selectedLooks.map((look) => {
               const imgUrl = localImages[look.localImageKey];
               const metrics = buildLookSummaryMetrics(look);
@@ -590,7 +622,10 @@ export function CompareBoardClient({ userId, initialLooks }: CompareBoardClientP
               return (
                 <article
                   key={`pk-${look.id}`}
-                  className={`flex flex-col overflow-hidden rounded-xl border ${
+                  ref={(el) => {
+                    pkCardRefs.current[look.id] = el;
+                  }}
+                  className={`flex w-[84vw] max-w-[320px] shrink-0 snap-center flex-col overflow-hidden rounded-xl border sm:w-auto sm:max-w-none sm:shrink ${
                     isAiWinner
                       ? 'border-[#5c7da8] ring-2 ring-[#c9d7ea] bg-white shadow-sm'
                       : look.isFavorite
@@ -678,7 +713,7 @@ export function CompareBoardClient({ userId, initialLooks }: CompareBoardClientP
                         type="button"
                         disabled={busyLookId === look.id}
                         onClick={() => void handleToggleFavorite(look)}
-                        className={`flex-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                        className={`min-h-[38px] flex-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition sm:min-h-0 ${
                           look.isFavorite
                             ? 'bg-rose-600 text-white hover:bg-rose-700'
                             : 'border border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100'
@@ -690,7 +725,7 @@ export function CompareBoardClient({ userId, initialLooks }: CompareBoardClientP
                         type="button"
                         disabled={busyLookId === look.id}
                         onClick={() => void handleEliminate(look)}
-                        className={`flex-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                        className={`min-h-[38px] flex-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition sm:min-h-0 ${
                           look.verdict === 'eliminate'
                             ? 'border-zinc-700 bg-zinc-800 text-white'
                             : 'border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-50'
@@ -923,6 +958,6 @@ export function CompareBoardClient({ userId, initialLooks }: CompareBoardClientP
           </div>
         )}
       </section>
-    </main>
+    </div>
   );
 }

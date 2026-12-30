@@ -285,7 +285,7 @@ export function PriorityRankingEditor({
   }
 
   return (
-    <div className="space-y-3.5 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-5">
+    <div className="space-y-3.5 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-3.5 sm:p-5">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h3 className="text-base font-bold text-zinc-900 sm:text-lg">
@@ -313,26 +313,26 @@ export function PriorityRankingEditor({
           return (
             <li
               key={key}
-              className="rounded-xl border border-zinc-200 bg-white px-4 py-3 shadow-xs"
+              className="rounded-xl border border-zinc-200 bg-white px-3 py-2.5 shadow-xs sm:px-4 sm:py-3"
             >
-              <div className="flex items-center gap-3">
-                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#5c7da8] text-sm font-bold text-white">
+              <div className="flex items-center gap-2 sm:gap-3">
+                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#5c7da8] text-xs font-bold text-white sm:h-7 sm:w-7 sm:text-sm">
                   {idx + 1}
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="text-sm font-bold text-zinc-900 sm:text-[15px]">{meta.label}</div>
-                  <div className="truncate text-xs text-zinc-500 sm:text-[13px]">{meta.description}</div>
+                  <div className="truncate text-[11px] text-zinc-500 sm:text-[13px]">{meta.description}</div>
                 </div>
-                <span className="shrink-0 rounded-full bg-orange-50 px-3 py-0.5 text-sm font-bold text-orange-700">
+                <span className="shrink-0 rounded-full bg-orange-50 px-2 py-0.5 text-xs font-bold text-orange-700 sm:px-3 sm:text-sm">
                   {weightPct}%
                 </span>
-                <div className="flex shrink-0 items-center gap-1.5">
+                <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
                   <button
                     type="button"
                     disabled={disabled || idx === 0}
                     onClick={() => moveItem(idx, -1)}
                     aria-label={`将「${meta.label}」上移`}
-                    className="rounded-lg border border-zinc-300 bg-white px-2.5 py-1 text-sm font-semibold text-zinc-700 hover:bg-zinc-100 disabled:opacity-30"
+                    className="min-h-[34px] min-w-[34px] rounded-lg border border-zinc-300 bg-white px-2 py-1 text-sm font-semibold text-zinc-700 hover:bg-zinc-100 disabled:opacity-30 sm:min-h-0 sm:min-w-0 sm:px-2.5"
                   >
                     ↑
                   </button>
@@ -341,7 +341,7 @@ export function PriorityRankingEditor({
                     disabled={disabled || idx === value.length - 1}
                     onClick={() => moveItem(idx, 1)}
                     aria-label={`将「${meta.label}」下移`}
-                    className="rounded-lg border border-zinc-300 bg-white px-2.5 py-1 text-sm font-semibold text-zinc-700 hover:bg-zinc-100 disabled:opacity-30"
+                    className="min-h-[34px] min-w-[34px] rounded-lg border border-zinc-300 bg-white px-2 py-1 text-sm font-semibold text-zinc-700 hover:bg-zinc-100 disabled:opacity-30 sm:min-h-0 sm:min-w-0 sm:px-2.5"
                   >
                     ↓
                   </button>

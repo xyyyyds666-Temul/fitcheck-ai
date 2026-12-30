@@ -1,11 +1,18 @@
 'use client';
 
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { performVerifiedLogout } from '@/lib/analyze-shared';
 import type { PublicUser } from '@/lib/auth';
 import { reconcileLocalAvatarWithPrivacyMode } from '@/lib/idb-media';
+
+const NAV_ITEMS = [
+  { href: '/', label: '穿搭工作台' },
+  { href: '/profile', label: '身材与衣橱记忆' },
+  { href: '/compare', label: '跨平台 PK 擂台' },
+  { href: '/keys', label: '个人 API 密钥' },
+] as const;
 
 interface NavbarProps {
   user: PublicUser | null;
@@ -13,6 +20,7 @@ interface NavbarProps {
 }
 
 export function Navbar({ user, initialDailyCredits = null }: NavbarProps) {
+  const pathname = usePathname();
   const router = useRouter();
   const [loggingOut, setLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
@@ -85,66 +93,101 @@ export function Navbar({ user, initialDailyCredits = null }: NavbarProps) {
 
   return (
     <header className="sticky top-0 z-30 border-b border-zinc-200/80 bg-[#faf8f5]/90 backdrop-blur-md">
-      <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
-        <div className="flex items-center gap-6 sm:gap-8">
-          <Link href="/" className="flex items-center gap-3 text-zinc-900">
-            <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#5c7da8] text-sm font-bold tracking-wider text-white shadow-xs">
-              FC
-            </span>
-            <div>
-              <span className="text-lg font-bold tracking-tight sm:text-xl">FitCheck AI</span>
-            </div>
-          </Link>
-
-          <nav className="flex items-center gap-4 text-sm font-medium text-zinc-600 sm:gap-6 sm:text-base">
-            <Link href="/" className="transition hover:text-zinc-950">
-              穿搭工作台
-            </Link>
-            <Link href="/profile" className="transition hover:text-zinc-950">
-              身材与衣橱记忆
-            </Link>
-            <Link href="/compare" className="transition hover:text-zinc-950">
-              跨平台 PK 擂台
-            </Link>
-            <Link href="/keys" className="transition hover:text-zinc-950">
-              个人 API 密钥
-            </Link>
-          </nav>
-        </div>
-
-        <div className="flex items-center gap-2.5 sm:gap-3">
-          {user ? (
-            <>
-              <div
-                className="flex items-center gap-1.5 rounded-full border border-amber-300/80 bg-amber-50 px-3 py-1 text-xs font-medium text-amber-950"
-                title="尺码与毒舌避雷体检永久免费；试穿生图按次消耗免费额度"
-              >
-                <span>今日免费试穿</span>
-                <strong className="font-bold text-orange-700">
-                  {liveDailyCredits ?? '--'} 次
-                </strong>
-              </div>
-              <span className="hidden text-sm font-medium text-zinc-700 sm:inline">
-                {user.username}
+      <div className="mx-auto max-w-[1600px] px-3 py-2.5 sm:px-6 md:py-3.5">
+        {/* Row 1: Brand + (Desktop Nav) + Quota & Auth */}
+        <div className="flex items-center justify-between gap-2 md:gap-3">
+          <div className="flex min-w-0 items-center gap-6 lg:gap-8">
+            <Link href="/" className="flex shrink-0 items-center gap-2 text-zinc-900 sm:gap-3">
+              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#5c7da8] text-xs font-bold tracking-wider text-white shadow-xs sm:h-9 sm:w-9 sm:text-sm">
+                FC
               </span>
-              <button
-                type="button"
-                onClick={handleLogout}
-                disabled={loggingOut}
-                className="rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 transition hover:border-zinc-400 hover:bg-zinc-50 disabled:opacity-50"
-              >
-                {logoutButtonLabel}
-              </button>
-            </>
-          ) : (
-            <Link
-              href="/auth"
-              className="rounded-lg bg-[#5c7da8] px-4 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-[#4b6a94]"
-            >
-              登录 / 注册领 3 次免费试穿
+              <span className="text-base font-bold tracking-tight sm:text-xl">FitCheck AI</span>
             </Link>
-          )}
+
+            <nav
+              aria-label="主导航"
+              className="hidden items-center gap-4 text-sm font-medium text-zinc-600 md:flex lg:gap-6 lg:text-base"
+            >
+              {NAV_ITEMS.map((item) => {
+                const isActive = pathname === item.href;
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    aria-current={isActive ? 'page' : undefined}
+                    className={`rounded-lg px-2 py-1 transition ${
+                      isActive
+                        ? 'bg-[#edf2f9] font-semibold text-[#3b5577]'
+                        : 'hover:text-zinc-950'
+                    }`}
+                  >
+                    {item.label}
+                  </Link>
+                );
+              })}
+            </nav>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5 md:gap-3">
+            {user ? (
+              <>
+                <div
+                  className="flex items-center gap-1 rounded-full border border-amber-300/80 bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-950 sm:gap-1.5 sm:px-3 sm:text-xs"
+                  title="尺码与毒舌避雷体检永久免费；试穿生图按次消耗免费额度"
+                >
+                  <span className="hidden sm:inline">今日免费试穿</span>
+                  <span className="sm:hidden">免费</span>
+                  <strong className="font-bold text-orange-700">
+                    {liveDailyCredits ?? '--'} 次
+                  </strong>
+                </div>
+                <span className="hidden text-sm font-medium text-zinc-700 md:inline">
+                  {user.username}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  disabled={loggingOut}
+                  className="min-h-[34px] rounded-lg border border-zinc-300 bg-white px-2.5 py-1 text-xs font-medium text-zinc-700 transition hover:border-zinc-400 hover:bg-zinc-50 disabled:opacity-50 sm:px-3 sm:py-1.5"
+                >
+                  {logoutButtonLabel}
+                </button>
+              </>
+            ) : (
+              <Link
+                href="/auth"
+                className="min-h-[34px] inline-flex items-center rounded-lg bg-[#5c7da8] px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-[#4b6a94] sm:px-4 sm:py-2"
+              >
+                <span className="hidden sm:inline">登录 / 注册领 3 次免费试穿</span>
+                <span className="sm:hidden">登录 / 注册</span>
+              </Link>
+            )}
+          </div>
         </div>
+
+        {/* Row 2 (Mobile < md): Horizontally scrollable single-line nav */}
+        <nav
+          aria-label="移动端主导航"
+          className="no-scrollbar mt-2 flex items-center gap-1.5 overflow-x-auto whitespace-nowrap border-t border-zinc-200/70 pt-2 md:hidden"
+        >
+          {NAV_ITEMS.map((item) => {
+            const isActive = pathname === item.href;
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                aria-current={isActive ? 'page' : undefined}
+                className={`inline-flex min-h-[38px] shrink-0 items-center rounded-full px-3 text-xs font-medium transition ${
+                  isActive
+                    ? 'bg-[#5c7da8] font-semibold text-white shadow-xs'
+                    : 'border border-zinc-200 bg-white/90 text-zinc-700 hover:border-zinc-300'
+                }`}
+              >
+                {item.label}
+              </Link>
+            );
+          })}
+        </nav>
       </div>
       {user && logoutError ? (
         <div

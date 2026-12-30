@@ -40,7 +40,7 @@ export function ApiErrorDiagnosisModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md space-y-4 rounded-2xl border border-red-200 bg-white p-6 shadow-xl"
+        className="max-h-[92dvh] w-full max-w-md space-y-4 overflow-y-auto rounded-2xl border border-red-200 bg-white p-4 shadow-xl sm:p-6"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="space-y-1">

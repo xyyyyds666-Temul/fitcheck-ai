@@ -145,3 +145,36 @@ test('poster layout storage keys isolate by userId and outfitKey and normalize c
     locked: true,
   });
 });
+
+test('person stage stays at bottom default layer and supports bounded drag offsets with persistence normalization', () => {
+  for (let count = 0; count <= 5; count += 1) {
+    const boxes = getDefaultPosterBoxes(count);
+    assert.equal(boxes[0]?.id, 'person');
+    assert.equal(boxes[0]?.kind, 'person');
+  }
+
+  const personBox = getDefaultPosterBoxes(2)[0];
+  assert.ok(personBox);
+
+  const farTopLeft = clampPosterOffset(personBox, { dx: -5000, dy: -5000 });
+  assert.ok(personBox.x + farTopLeft.dx >= -personBox.w + 64);
+  assert.ok(personBox.y + farTopLeft.dy >= 80 - personBox.h + 64);
+
+  const farBottomRight = clampPosterOffset(personBox, { dx: 5000, dy: 5000 });
+  assert.ok(personBox.x + farBottomRight.dx <= POSTER_WIDTH - 64);
+  assert.ok(personBox.y + farBottomRight.dy <= POSTER_HEIGHT - 64);
+
+  const invalid = clampPosterOffset(personBox, { dx: Number.NaN, dy: Number.NEGATIVE_INFINITY });
+  assert.deepEqual(invalid, { dx: 0, dy: 0 });
+
+  const restored = normalizePosterLayoutState({
+    offsets: { person: { dx: -48, dy: 36.5 } },
+    zOrder: ['person', 'garment-0', 'total'],
+    locked: false,
+  });
+  assert.deepEqual(restored, {
+    offsets: { person: { dx: -48, dy: 36.5 } },
+    zOrder: ['person', 'garment-0', 'total'],
+    locked: false,
+  });
+});

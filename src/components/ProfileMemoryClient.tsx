@@ -1287,7 +1287,7 @@ export function ProfileMemoryClient({
   return (
     <div className="space-y-8">
       {/* Header Banner */}
-      <section className="rounded-3xl border border-zinc-200 bg-white p-6 shadow-xs sm:p-8">
+      <section className="rounded-3xl border border-zinc-200 bg-white p-4 shadow-xs sm:p-8">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1.5">
             <h1 className="text-2xl font-bold tracking-tight text-zinc-900">
@@ -1306,12 +1306,12 @@ export function ProfileMemoryClient({
       </section>
 
       {/* Section 1: Exclusive Try-On Avatar (Local IndexedDB Only) */}
-      <section className="rounded-3xl border border-zinc-200 bg-white p-6 shadow-xs sm:p-8">
+      <section className="rounded-3xl border border-zinc-200 bg-white p-4 shadow-xs sm:p-8">
         <div className="space-y-1">
           <h2 className="text-lg font-bold text-zinc-900">一、我的专属试衣形象</h2>
         </div>
 
-        <div className="mt-5 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-5">
+        <div className="mt-4 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-4 sm:mt-5 sm:p-5">
           <div className="grid gap-6 lg:grid-cols-12 lg:items-center">
             <div className="flex flex-col items-center justify-center rounded-2xl border border-zinc-200 bg-white p-4 lg:col-span-4">
               {displayedPreviewUrl ? (
@@ -1389,7 +1389,7 @@ export function ProfileMemoryClient({
       </section>
 
       {/* Section 2: Body Measurements & Aesthetic/Avoidance Memory */}
-      <section className="rounded-3xl border border-zinc-200 bg-white p-6 shadow-xs sm:p-8">
+      <section className="rounded-3xl border border-zinc-200 bg-white p-4 shadow-xs sm:p-8">
         <div className="space-y-1">
           <h2 id={`${uid}-body-heading`} className="text-lg font-bold text-zinc-900">
             二、个人净身材档案 & 审美雷区记忆
@@ -1725,7 +1725,7 @@ export function ProfileMemoryClient({
       </section>
 
       {/* Section 3: Existing Wardrobe Memory */}
-      <section className="rounded-3xl border border-zinc-200 bg-white p-6 shadow-xs sm:p-8">
+      <section className="rounded-3xl border border-zinc-200 bg-white p-4 shadow-xs sm:p-8">
         <div className="space-y-1">
           <h2 id={`${uid}-wardrobe-heading`} className="text-lg font-bold text-zinc-900">
             三、我的现有常穿衣橱（推荐录入 3~10 件主力单品）
@@ -1865,7 +1865,7 @@ export function ProfileMemoryClient({
                   key={item.id}
                   className="flex items-start justify-between gap-3 rounded-2xl border border-zinc-200 bg-zinc-50/50 p-3.5"
                 >
-                  <div className="flex items-start gap-3">
+                  <div className="flex min-w-0 flex-1 items-start gap-3">
                     {thumbUrl ? (
                       /* eslint-disable-next-line @next/next/no-img-element */
                       <img
@@ -1878,8 +1878,8 @@ export function ProfileMemoryClient({
                         {WARDROBE_CATEGORY_LABELS[item.category]}
                       </div>
                     )}
-                    <div className="space-y-1">
-                      <div className="text-xs font-bold text-zinc-900">{item.name}</div>
+                    <div className="min-w-0 space-y-1">
+                      <div className="break-words text-xs font-bold text-zinc-900">{item.name}</div>
                       <div className="flex flex-wrap gap-1 text-[11px] text-zinc-600">
                         <span className="rounded-md border border-zinc-200 bg-white px-1.5 py-0.5">
                           {item.color}
@@ -1953,7 +1953,7 @@ export function ProfileMemoryClient({
       </section>
 
       {/* Section 4: Danger Zone - One-Click Complete Destruction */}
-      <section className="rounded-3xl border border-red-200 bg-red-50/40 p-6 sm:p-8">
+      <section className="rounded-3xl border border-red-200 bg-red-50/40 p-4 sm:p-8">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="space-y-1">
             <h2 className="text-base font-bold text-red-950">
@@ -1979,7 +1979,7 @@ export function ProfileMemoryClient({
               e.preventDefault();
             }
           }}
-          className="m-auto w-full max-w-md rounded-3xl border border-zinc-200 bg-white p-6 text-zinc-900 shadow-xl"
+          className="m-auto max-h-[92dvh] w-[calc(100%-2rem)] max-w-md overflow-y-auto rounded-3xl border border-zinc-200 bg-white p-4 text-zinc-900 shadow-xl sm:w-full sm:p-6"
         >
           <h1 id={`${uid}-destroy-title`} className="text-lg font-bold text-red-950">
             确认彻底销毁所有本机照片与账号数据？

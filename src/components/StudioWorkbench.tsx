@@ -259,6 +259,7 @@ export function StudioWorkbench({
   initialLooks = [],
 }: StudioWorkbenchProps) {
   // Left column: library items + tabs + daily wardrobe local thumbs
+  const [mobilePanel, setMobilePanel] = useState<'wardrobe' | 'stage' | 'report'>('stage');
   const [activeTab, setActiveTab] = useState<StudioCategoryTab>('top');
   const [libraryItems, setLibraryItems] = useState<LibraryGarment[]>([]);
   const [wardrobeThumbs, setWardrobeThumbs] = useState<Record<string, string>>({});
@@ -1141,7 +1142,7 @@ export function StudioWorkbench({
   async function handleRunAnalyze() {
     const targetGarment = getPrimaryEquippedItem(equipped);
     if (!targetGarment) {
-      showDiagnosisError('请先从左侧拖拽至少 1 件衣服到中间槽位框，再进行尺码与穿搭体检。', null);
+      showDiagnosisError('请先从左侧拖拽至少 1 件衣服到中间槽位框，再进行穿搭测评。', null);
       return;
     }
 
@@ -1204,7 +1205,7 @@ export function StudioWorkbench({
 
       if (!res.ok || !data.analysis) {
         showDiagnosisError(
-          data.message ?? '识衣体检未成功，请稍后重试。',
+          data.message ?? '穿搭测评未成功，请稍后重试。',
           diagnoseVlmError(data.error, res.status),
         );
         return;
@@ -1243,7 +1244,7 @@ export function StudioWorkbench({
       }
     } catch {
       if (reqSeq === analyzeReqSeqRef.current) {
-        showDiagnosisError('网络异常，识衣体检未完成。', diagnoseVlmError('UPSTREAM_NETWORK_ERROR', 502));
+        showDiagnosisError('网络异常，穿搭测评未完成。', diagnoseVlmError('UPSTREAM_NETWORK_ERROR', 502));
       }
     } finally {
       if (reqSeq === analyzeReqSeqRef.current) {
@@ -1419,10 +1420,71 @@ export function StudioWorkbench({
     <section
       tabIndex={-1}
       onPaste={handleGlobalPaste}
-      className="grid min-h-[760px] gap-4 rounded-3xl border border-zinc-200/90 bg-[#f6f3ee] p-4 outline-none sm:p-5 lg:min-h-[calc(100vh-125px)] lg:grid-cols-12"
+      className="grid min-h-[600px] gap-3 rounded-2xl border border-zinc-200/90 bg-[#f6f3ee] p-3 outline-none sm:gap-4 sm:rounded-3xl sm:p-5 lg:min-h-[calc(100vh-125px)] lg:grid-cols-12"
     >
+      {/* Mobile-only 3-panel switcher */}
+      <div
+        role="tablist"
+        aria-label="工作台面板切换"
+        className="grid grid-cols-3 gap-1.5 rounded-2xl border border-zinc-200 bg-white/95 p-1.5 shadow-xs lg:hidden"
+      >
+        {(
+          [
+            {
+              key: 'wardrobe' as const,
+              label: '选衣上传',
+              badge: filteredItems.length > 0 ? `${filteredItems.length}` : null,
+              badgeClass: 'bg-zinc-200 text-zinc-700',
+            },
+            {
+              key: 'stage' as const,
+              label: '试穿舞台',
+              badge: equippedList.length > 0 ? `${equippedList.length}` : null,
+              badgeClass: 'bg-[#5c7da8] text-white',
+            },
+            {
+              key: 'report' as const,
+              label: '穿搭测评',
+              badge: null,
+              badgeClass: 'bg-emerald-100 text-emerald-800',
+            },
+          ] as const
+        ).map((tab) => {
+          const isActive = mobilePanel === tab.key;
+          return (
+            <button
+              key={tab.key}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              onClick={() => setMobilePanel(tab.key)}
+              className={`flex min-h-[40px] items-center justify-center gap-1 rounded-xl px-2 py-2 text-xs font-semibold transition ${
+                isActive
+                  ? 'bg-[#5c7da8] text-white shadow-xs'
+                  : 'text-zinc-600 hover:bg-zinc-100'
+              }`}
+            >
+              <span>{tab.label}</span>
+              {tab.badge ? (
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none ${
+                    isActive ? 'bg-white/25 text-white' : tab.badgeClass
+                  }`}
+                >
+                  {tab.badge}
+                </span>
+              ) : null}
+            </button>
+          );
+        })}
+      </div>
+
       {/* ==================== LEFT COLUMN: 单品库 ==================== */}
-      <aside className="flex flex-col rounded-2xl border border-zinc-200 bg-white p-4 shadow-xs lg:col-span-3">
+      <aside
+        className={`${
+          mobilePanel === 'wardrobe' ? 'flex' : 'hidden'
+        } flex-col rounded-2xl border border-zinc-200 bg-white p-3.5 shadow-xs sm:p-4 lg:col-span-3 lg:flex`}
+      >
         <div className="flex items-center justify-between">
           <h2 className="text-lg font-bold text-zinc-900">我的待试单品</h2>
           <span className="text-sm text-zinc-400">{filteredItems.length} 件</span>
@@ -1448,8 +1510,9 @@ export function StudioWorkbench({
 
         {/* Upload + Paste actions */}
         <div className="mt-3 flex gap-2">
-          <label className="flex-1 cursor-pointer rounded-xl bg-[#5c7da8] px-3 py-2.5 text-center text-sm font-semibold text-white shadow-xs transition hover:bg-[#4b6a94]">
-            {uploadingFiles ? '读取中...' : '批量上传相册/文件'}
+          <label className="min-h-[42px] flex flex-1 cursor-pointer items-center justify-center rounded-xl bg-[#5c7da8] px-3 py-2 text-center text-xs font-semibold text-white shadow-xs transition hover:bg-[#4b6a94] sm:text-sm">
+            <span className="sm:hidden">{uploadingFiles ? '读取中...' : '相册选截屏 / 拍图上传'}</span>
+            <span className="hidden sm:inline">{uploadingFiles ? '读取中...' : '批量上传相册/文件'}</span>
             <input
               type="file"
               multiple
@@ -1465,13 +1528,16 @@ export function StudioWorkbench({
           <button
             type="button"
             onClick={() => void handlePasteButton()}
-            className="rounded-xl border border-orange-300 bg-orange-50 px-3.5 py-2.5 text-sm font-semibold text-orange-800 transition hover:bg-orange-100"
+            className="min-h-[42px] shrink-0 rounded-xl border border-orange-300 bg-orange-50 px-3 py-2 text-xs font-semibold text-orange-800 transition hover:bg-orange-100 sm:px-3.5 sm:text-sm"
           >
             粘贴截图
           </button>
         </div>
         <p className="mt-2 text-xs text-zinc-500">
-          支持直接 Ctrl+V 粘贴；拖动卡片到中间右侧槽位框（或点击快速上身）
+          <span className="hidden sm:inline">
+            支持直接 Ctrl+V 粘贴；拖动卡片到中间右侧槽位框（或点击快速上身）
+          </span>
+          <span className="sm:hidden">点选相册截屏或拍图上传，点击卡片即可快速上身</span>
         </p>
 
         {/* Draggable garment cards grid */}
@@ -1661,7 +1727,7 @@ export function StudioWorkbench({
                       syncRightPanelToEquipped(nextEquipped);
                     }
                   }}
-                  className="absolute right-1.5 top-1.5 z-10 hidden h-5 w-5 items-center justify-center rounded-full bg-zinc-900/70 text-[10px] text-white group-hover:flex"
+                  className="absolute right-1 top-1 z-10 flex h-6 w-6 items-center justify-center rounded-full bg-zinc-900/75 text-xs text-white sm:hidden sm:h-5 sm:w-5 sm:text-[10px] sm:group-hover:flex"
                 >
                   ×
                 </button>
@@ -1694,7 +1760,11 @@ export function StudioWorkbench({
       </aside>
 
       {/* ==================== CENTER COLUMN: 试衣舞台 + 右侧竖排槽位 ==================== */}
-      <div className="flex flex-col rounded-2xl border border-zinc-200 bg-white p-4 shadow-xs lg:col-span-5">
+      <div
+        className={`${
+          mobilePanel === 'stage' ? 'flex' : 'hidden'
+        } flex-col rounded-2xl border border-zinc-200 bg-white p-3.5 shadow-xs sm:p-4 lg:col-span-5 lg:flex`}
+      >
         {/* Top status pill */}
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <span className="rounded-full border border-[#c9d7ea] bg-[#edf2f9] px-3 py-1 text-[11px] font-semibold text-[#3b5577]">
@@ -1718,10 +1788,10 @@ export function StudioWorkbench({
         </div>
 
         {/* Main stage + Left quick toolbar (MIRRA style) + Right vertical dropzone slots */}
-        <div className="flex flex-1 gap-2.5 sm:gap-3">
-          {/* Left vertical icon toolbar */}
+        <div className="flex flex-1 flex-col gap-2.5 sm:flex-row sm:gap-3">
+          {/* Left vertical icon toolbar (horizontal row below canvas on mobile) */}
           <div
-            className="flex w-10 shrink-0 flex-col items-center justify-center gap-2.5 sm:w-11"
+            className="order-2 flex w-full shrink-0 flex-row items-center justify-center gap-2.5 sm:order-1 sm:w-11 sm:flex-col sm:justify-center"
             aria-label="图像快捷工具栏"
           >
             <button
@@ -1779,12 +1849,12 @@ export function StudioWorkbench({
           </div>
 
           {/* Preview Canvas */}
-          <div className="relative flex min-h-[620px] flex-1 items-center justify-center overflow-hidden rounded-2xl border border-zinc-200 bg-[#f2efea] p-3">
+          <div className="order-1 relative flex min-h-[360px] flex-1 items-center justify-center overflow-hidden rounded-2xl border border-zinc-200 bg-[#f2efea] p-3 sm:order-2 sm:min-h-[540px] lg:min-h-[620px]">
             {displayedStageUrl ? (
               <img
                 src={displayedStageUrl}
                 alt={resultImageUrl && !showOriginalAvatar ? '试穿成片效果' : '专属试衣形象'}
-                className="max-h-[700px] w-auto max-w-full rounded-xl object-contain"
+                className="max-h-[460px] w-auto max-w-full rounded-xl object-contain sm:max-h-[700px]"
               />
             ) : (
               <div className="px-6 text-center text-xs text-zinc-500">
@@ -1821,7 +1891,8 @@ export function StudioWorkbench({
 
             {/* Bottom floating hint */}
             <div className="absolute bottom-2.5 left-2.5 right-2.5 flex items-center justify-between gap-2 rounded-full bg-white/85 px-3 py-1.5 text-[10px] text-zinc-600 shadow-xs backdrop-blur-xs">
-              <span className="truncate">拖拽左侧单品到右侧框内，再点下方按钮生成试穿</span>
+              <span className="hidden truncate sm:inline">拖拽左侧单品到右侧框内，再点下方按钮生成试穿</span>
+              <span className="truncate sm:hidden">点选单品上身，再点下方生成试穿</span>
               <label className="shrink-0 cursor-pointer font-semibold text-orange-700 hover:underline">
                 临时换人
                 <input
@@ -1834,8 +1905,8 @@ export function StudioWorkbench({
             </div>
           </div>
 
-          {/* Vertical Slot Boxes (Figure 4 style) */}
-          <div className="flex w-20 shrink-0 flex-col justify-between gap-2 sm:w-22">
+          {/* Vertical Slot Boxes (4-column horizontal grid on mobile < sm) */}
+          <div className="order-3 grid grid-cols-4 gap-2 sm:flex sm:w-20 sm:shrink-0 sm:flex-col sm:justify-between">
             {STUDIO_SLOTS.map((slot) => {
               const item = equipped[slot.key];
               const isOver = dragOverSlot === slot.key;
@@ -1848,7 +1919,7 @@ export function StudioWorkbench({
                   }}
                   onDragLeave={() => setDragOverSlot(null)}
                   onDrop={(e) => handleDropOnSlot(slot.key, e)}
-                  className={`relative flex flex-1 flex-col items-center justify-center rounded-xl border-2 p-1 text-center transition ${
+                  className={`relative flex min-h-[68px] flex-col items-center justify-center rounded-xl border-2 p-1 text-center transition sm:min-h-0 sm:flex-1 ${
                     isOver
                       ? 'border-orange-500 bg-orange-50 ring-2 ring-orange-200'
                       : item
@@ -2026,7 +2097,7 @@ export function StudioWorkbench({
                         e.stopPropagation();
                         void handleDeleteHistoryTryOn(rec);
                       }}
-                      className="absolute right-0.5 top-0.5 z-10 flex h-4 w-4 items-center justify-center rounded-full bg-zinc-900/80 text-[10px] leading-none text-white shadow-xs transition hover:bg-red-600 disabled:opacity-50"
+                      className="absolute right-0.5 top-0.5 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-zinc-900/80 text-xs leading-none text-white shadow-xs transition hover:bg-red-600 disabled:opacity-50 sm:h-4 sm:w-4 sm:text-[10px]"
                     >
                       {isDeletingThis ? '…' : '×'}
                     </button>
@@ -2039,7 +2110,11 @@ export function StudioWorkbench({
       </div>
 
       {/* ==================== RIGHT COLUMN: YOUR LOOK (Clean Editorial Style) ==================== */}
-      <aside className="flex flex-col rounded-2xl border border-zinc-200/80 bg-white p-5 lg:col-span-4">
+      <aside
+        className={`${
+          mobilePanel === 'report' ? 'flex' : 'hidden'
+        } flex-col rounded-2xl border border-zinc-200/80 bg-white p-4 sm:p-5 lg:col-span-4 lg:flex`}
+      >
         {(() => {
           const totalEnteredPrice = equippedList.reduce((sum, { item }) => {
             if (skippedPriceIds[item.id]) return sum;
@@ -2317,7 +2392,7 @@ export function StudioWorkbench({
                   onClick={() => void handleRunAnalyze()}
                   className="flex-1 rounded-full bg-[#5c7da8] py-2.5 text-base font-semibold text-white shadow-xs transition hover:bg-[#4b6a94] disabled:cursor-not-allowed disabled:bg-[#c6d3e4] disabled:text-white/95"
                 >
-                  {analyzing ? '正在分析...' : '免费识衣体检'}
+                  {analyzing ? '正在分析...' : '穿搭测评'}
                 </button>
               </div>
 
@@ -2325,9 +2400,9 @@ export function StudioWorkbench({
               {activeAnalysis ? (
                 unlinkedTryOnSelected ? (
                   <div className="border-t border-zinc-100 py-6 text-center text-sm text-zinc-500">
-                    <p className="font-medium text-zinc-800">当前单品暂无体检报告</p>
+                    <p className="font-medium text-zinc-800">当前单品暂无穿搭测评</p>
                     <p className="mt-1 text-xs text-zinc-400">
-                      点击上方「免费识衣体检」即可生成
+                      点击上方「穿搭测评」即可生成
                     </p>
                   </div>
                 ) : (
@@ -2528,8 +2603,8 @@ export function StudioWorkbench({
                 )
               ) : (
                 <div className="border-t border-zinc-100 py-8 text-center text-sm text-zinc-400">
-                  <p className="font-medium text-zinc-500">还没有穿搭体检报告</p>
-                  <p className="mt-1 text-xs">从左侧拖入衣服后，点击「免费识衣体检」。</p>
+                  <p className="font-medium text-zinc-500">还没有穿搭测评</p>
+                  <p className="mt-1 text-xs">从左侧拖入衣服后，点击「穿搭测评」。</p>
                 </div>
               )}
             </>
@@ -2540,13 +2615,13 @@ export function StudioWorkbench({
       {/* Save to PK modal */}
       {showSaveModal && resultImageUrl ? (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 backdrop-blur-xs sm:p-4"
           role="dialog"
           aria-modal="true"
           onClick={() => setShowSaveModal(false)}
         >
           <div
-            className="w-full max-w-md space-y-4 rounded-2xl border border-zinc-200 bg-white p-6 shadow-xl"
+            className="max-h-[92dvh] w-full max-w-md space-y-4 overflow-y-auto rounded-2xl border border-zinc-200 bg-white p-4 shadow-xl sm:p-6"
             onClick={(e) => e.stopPropagation()}
           >
             <h3 className="text-base font-bold text-zinc-900">保存到跨平台 PK 对比板</h3>
