@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  cleanCutoutAlphaMask,
   computeAlphaMaskFromConfidence,
   computeBorderFloodFillAlpha,
-  computeGarmentCutoutAlpha,
   findOpaqueBounds,
   isBenignTfliteInfoLog,
 } from '../src/lib/poster-cutout.ts';
@@ -155,94 +153,6 @@ test('edge, empty, and mismatched buffer lengths return safely without throwing'
   const mismatchedFill = computeBorderFloodFillAlpha(new Uint8ClampedArray(10), 4, 4);
   assert.equal(mismatchedFill.applied, false);
   assert.equal(mismatchedFill.alpha.length, 0);
-});
-
-test('cleanCutoutAlphaMask strips isolated 1-2px noise specks while keeping multiple flat-lay garments', () => {
-  const w = 40;
-  const h = 40;
-  const alpha = new Uint8ClampedArray(w * h);
-
-  // Two genuine flat-lay pieces: coat (left) + shoes (right)
-  for (let y = 8; y <= 28; y++) {
-    for (let x = 5; x <= 18; x++) {
-      alpha[y * w + x] = 255;
-    }
-  }
-  for (let y = 14; y <= 26; y++) {
-    for (let x = 24; x <= 34; x++) {
-      alpha[y * w + x] = 255;
-    }
-  }
-
-  // Scattered 1px-2px background texture specks
-  alpha[2 * w + 2] = 255;
-  alpha[2 * w + 3] = 255;
-  alpha[35 * w + 10] = 255;
-  alpha[37 * w + 30] = 255;
-  alpha[37 * w + 31] = 255;
-
-  const cleaned = cleanCutoutAlphaMask(alpha, w, h);
-  assert.equal(cleaned[2 * w + 2], 0);
-  assert.equal(cleaned[35 * w + 10], 0);
-  assert.equal(cleaned[37 * w + 30], 0);
-  assert.ok(cleaned[18 * w + 12] > 200, 'left garment core should be preserved');
-  assert.ok(cleaned[20 * w + 29] > 200, 'right garment core should be preserved');
-});
-
-test('computeGarmentCutoutAlpha cleanly removes noisy brown rug background and preserves garment', () => {
-  const w = 48;
-  const h = 48;
-  const rgba = new Uint8ClampedArray(w * h * 4);
-
-  // Textured warm brown rug background with pseudo-noise variation (+/- 18)
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const n = ((x * 17 + y * 31) % 37) - 18;
-      const off = (y * w + x) * 4;
-      rgba[off] = Math.max(0, Math.min(255, 88 + n));
-      rgba[off + 1] = Math.max(0, Math.min(255, 62 + n));
-      rgba[off + 2] = Math.max(0, Math.min(255, 44 + n));
-      rgba[off + 3] = 255;
-    }
-  }
-
-  // Cream/white fur coat centered inside
-  for (let y = 10; y <= 37; y++) {
-    for (let x = 12; x <= 35; x++) {
-      const off = (y * w + x) * 4;
-      rgba[off] = 238;
-      rgba[off + 1] = 232;
-      rgba[off + 2] = 220;
-      rgba[off + 3] = 255;
-    }
-  }
-
-  const res = computeGarmentCutoutAlpha(rgba, w, h);
-  assert.equal(res.applied, true);
-  assert.ok(res.removedRatio > 0.4 && res.removedRatio < 0.85, `unexpected removedRatio=${res.removedRatio}`);
-  assert.equal(res.alpha[2 * w + 2], 0);
-  assert.equal(res.alpha[45 * w + 45], 0);
-  assert.ok(res.alpha[24 * w + 24] > 220, 'garment center should remain opaque');
-});
-
-test('computeGarmentCutoutAlpha refuses complex multi-color street backgrounds', () => {
-  const w = 32;
-  const h = 32;
-  const rgba = new Uint8ClampedArray(w * h * 4);
-
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const off = (y * w + x) * 4;
-      rgba[off] = (x * 43 + y * 97) % 256;
-      rgba[off + 1] = (x * 79 + y * 53) % 256;
-      rgba[off + 2] = (x * 139 + y * 31) % 256;
-      rgba[off + 3] = 255;
-    }
-  }
-
-  const res = computeGarmentCutoutAlpha(rgba, w, h);
-  assert.equal(res.applied, false);
-  assert.equal(res.removedRatio, 0);
 });
 
 test('isBenignTfliteInfoLog only matches benign TensorFlow Lite XNNPACK INFO messages', () => {

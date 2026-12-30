@@ -77,7 +77,6 @@ export interface PosterDrawInput {
   lookLabel: string;
   personImage: HTMLImageElement | null;
   personCutoutCanvas?: HTMLCanvasElement | null;
-  itemCutoutCanvases?: Array<HTMLCanvasElement | null>;
   portraitMode: PosterPortraitMode;
   items: Array<PosterGarmentItem & { image: HTMLImageElement | null }>;
   layout?: PosterLayoutState;
@@ -1346,7 +1345,6 @@ function drawEditorialPinkPoster(input: PosterDrawInput) {
     lookLabel,
     personImage,
     personCutoutCanvas,
-    itemCutoutCanvases,
     portraitMode,
     items,
     layout,
@@ -1691,7 +1689,6 @@ function drawSkyScrapbookPoster(input: PosterDrawInput) {
     lookLabel,
     personImage,
     personCutoutCanvas,
-    itemCutoutCanvases,
     portraitMode,
     items,
     layout,
@@ -2076,7 +2073,6 @@ function drawKraftLookbookPoster(input: PosterDrawInput) {
     lookLabel,
     personImage,
     personCutoutCanvas,
-    itemCutoutCanvases,
     portraitMode,
     items,
     layout,
