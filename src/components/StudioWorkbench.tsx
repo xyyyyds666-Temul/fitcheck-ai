@@ -1142,7 +1142,7 @@ export function StudioWorkbench({
   async function handleRunAnalyze() {
     const targetGarment = getPrimaryEquippedItem(equipped);
     if (!targetGarment) {
-      showDiagnosisError('请先从左侧拖拽至少 1 件衣服到中间槽位框，再进行尺码与穿搭体检。', null);
+      showDiagnosisError('请先从左侧拖拽至少 1 件衣服到中间槽位框，再进行穿搭测评。', null);
       return;
     }
 
@@ -1205,7 +1205,7 @@ export function StudioWorkbench({
 
       if (!res.ok || !data.analysis) {
         showDiagnosisError(
-          data.message ?? '识衣体检未成功，请稍后重试。',
+          data.message ?? '穿搭测评未成功，请稍后重试。',
           diagnoseVlmError(data.error, res.status),
         );
         return;
@@ -1244,7 +1244,7 @@ export function StudioWorkbench({
       }
     } catch {
       if (reqSeq === analyzeReqSeqRef.current) {
-        showDiagnosisError('网络异常，识衣体检未完成。', diagnoseVlmError('UPSTREAM_NETWORK_ERROR', 502));
+        showDiagnosisError('网络异常，穿搭测评未完成。', diagnoseVlmError('UPSTREAM_NETWORK_ERROR', 502));
       }
     } finally {
       if (reqSeq === analyzeReqSeqRef.current) {
@@ -1431,20 +1431,20 @@ export function StudioWorkbench({
         {(
           [
             {
-              key: 'stage' as const,
-              label: '试穿舞台',
-              badge: equippedList.length > 0 ? `${equippedList.length}` : null,
-              badgeClass: 'bg-[#5c7da8] text-white',
-            },
-            {
               key: 'wardrobe' as const,
               label: '选衣上传',
               badge: filteredItems.length > 0 ? `${filteredItems.length}` : null,
               badgeClass: 'bg-zinc-200 text-zinc-700',
             },
             {
+              key: 'stage' as const,
+              label: '试穿舞台',
+              badge: equippedList.length > 0 ? `${equippedList.length}` : null,
+              badgeClass: 'bg-[#5c7da8] text-white',
+            },
+            {
               key: 'report' as const,
-              label: '毒舌体检',
+              label: '穿搭测评',
               badge: activeAnalysis && !unlinkedTryOnSelected ? '就绪' : null,
               badgeClass: 'bg-emerald-100 text-emerald-800',
             },
@@ -2364,7 +2364,7 @@ export function StudioWorkbench({
                   onClick={() => void handleRunAnalyze()}
                   className="flex-1 rounded-full bg-[#5c7da8] py-2.5 text-base font-semibold text-white shadow-xs transition hover:bg-[#4b6a94] disabled:cursor-not-allowed disabled:bg-[#c6d3e4] disabled:text-white/95"
                 >
-                  {analyzing ? '正在分析...' : '免费识衣体检'}
+                  {analyzing ? '正在分析...' : '穿搭测评'}
                 </button>
               </div>
 
@@ -2372,9 +2372,9 @@ export function StudioWorkbench({
               {activeAnalysis ? (
                 unlinkedTryOnSelected ? (
                   <div className="border-t border-zinc-100 py-6 text-center text-sm text-zinc-500">
-                    <p className="font-medium text-zinc-800">当前单品暂无体检报告</p>
+                    <p className="font-medium text-zinc-800">当前单品暂无穿搭测评</p>
                     <p className="mt-1 text-xs text-zinc-400">
-                      点击上方「免费识衣体检」即可生成
+                      点击上方「穿搭测评」即可生成
                     </p>
                   </div>
                 ) : (
@@ -2575,8 +2575,8 @@ export function StudioWorkbench({
                 )
               ) : (
                 <div className="border-t border-zinc-100 py-8 text-center text-sm text-zinc-400">
-                  <p className="font-medium text-zinc-500">还没有穿搭体检报告</p>
-                  <p className="mt-1 text-xs">从左侧拖入衣服后，点击「免费识衣体检」。</p>
+                  <p className="font-medium text-zinc-500">还没有穿搭测评</p>
+                  <p className="mt-1 text-xs">从左侧拖入衣服后，点击「穿搭测评」。</p>
                 </div>
               )}
             </>
