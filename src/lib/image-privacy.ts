@@ -684,6 +684,8 @@ export async function processLocalGarmentScreenshot(
       throw new Error('当前浏览器不支持 Canvas 2D');
     }
 
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, target.width, target.height);
     ctx.drawImage(decoded.source, 0, 0, target.width, target.height);
@@ -695,21 +697,29 @@ export async function processLocalGarmentScreenshot(
       target.height,
     );
 
-    const previewBlob = await canvasToBlob(canvas, 'image/jpeg', 0.84);
+    let previewBlob = await canvasToBlob(canvas, 'image/jpeg', 0.92);
+    // Keep uploaded garment previews safely under the server-side 2 MB image hard limit.
+    const MAX_UPLOAD_BLOB_BYTES = 1_900_000;
+    for (const q of [0.82, 0.72, 0.62]) {
+      if (previewBlob.size <= MAX_UPLOAD_BLOB_BYTES) break;
+      previewBlob = await canvasToBlob(canvas, 'image/jpeg', q);
+    }
     const dataUrl = await blobToDataUrl(previewBlob);
 
     let thumbBlob = previewBlob;
     if (options.extractThumb !== false) {
-      const thumbTarget = scaleDimensionsToMax(decoded.width, decoded.height, 320);
+      const thumbTarget = scaleDimensionsToMax(decoded.width, decoded.height, 720);
       const thumbCanvas = document.createElement('canvas');
       thumbCanvas.width = thumbTarget.width;
       thumbCanvas.height = thumbTarget.height;
       const thumbCtx = thumbCanvas.getContext('2d');
       if (thumbCtx) {
+        thumbCtx.imageSmoothingEnabled = true;
+        thumbCtx.imageSmoothingQuality = 'high';
         thumbCtx.fillStyle = '#FFFFFF';
         thumbCtx.fillRect(0, 0, thumbTarget.width, thumbTarget.height);
         thumbCtx.drawImage(decoded.source, 0, 0, thumbTarget.width, thumbTarget.height);
-        thumbBlob = await canvasToBlob(thumbCanvas, 'image/jpeg', 0.78);
+        thumbBlob = await canvasToBlob(thumbCanvas, 'image/jpeg', 0.9);
       }
     }
 
@@ -737,7 +747,7 @@ export async function processLocalWardrobeThumbnail(
   const decoded = await decodeImageInBrowser(file);
 
   try {
-    const target = scaleDimensionsToMax(decoded.width, decoded.height, 360);
+    const target = scaleDimensionsToMax(decoded.width, decoded.height, 720);
     const canvas = document.createElement('canvas');
     canvas.width = target.width;
     canvas.height = target.height;
@@ -747,6 +757,8 @@ export async function processLocalWardrobeThumbnail(
       throw new Error('当前浏览器不支持 Canvas 2D');
     }
 
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(decoded.source, 0, 0, target.width, target.height);
     const imageData = ctx.getImageData(0, 0, target.width, target.height);
     const dominantColor = extractDominantColorLabelFromRgba(
@@ -754,7 +766,7 @@ export async function processLocalWardrobeThumbnail(
       target.width,
       target.height,
     );
-    const blob = await canvasToBlob(canvas, 'image/jpeg', 0.82);
+    const blob = await canvasToBlob(canvas, 'image/jpeg', 0.9);
 
     return { blob, dominantColor };
   } finally {
