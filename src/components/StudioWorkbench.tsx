@@ -1629,11 +1629,34 @@ export function StudioWorkbench({
                     </label>
                   )}
                   <div className="px-2.5 pb-3 pt-1.5">
-                    <div className="truncate text-[11px] font-medium tracking-wide text-zinc-400">
-                      日常 · {wItem.color}
-                    </div>
-                    <div className="mt-0.5 truncate text-sm font-medium leading-snug text-zinc-900">
-                      {wItem.name}
+                    <div className="flex items-end justify-between gap-1.5">
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-[11px] font-medium tracking-wide text-zinc-400">
+                          日常 · {wItem.color}
+                        </div>
+                        <div className="mt-0.5 truncate text-sm font-medium leading-snug text-zinc-900">
+                          {wItem.name}
+                        </div>
+                      </div>
+                      {cardObj ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const nextEquipped = { ...equipped, [cardObj.category]: cardObj };
+                            setEquipped(nextEquipped);
+                            syncRightPanelToEquipped(nextEquipped);
+                            setMobilePanel('stage');
+                          }}
+                          className={`lg:hidden shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
+                            equipped[cardObj.category]?.id === cardObj.id
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-[#5c7da8] text-white shadow-xs active:bg-[#4b6a94]'
+                          }`}
+                        >
+                          {equipped[cardObj.category]?.id === cardObj.id ? '已上身' : '试穿'}
+                        </button>
+                      ) : null}
                     </div>
                   </div>
                 </div>
@@ -1740,17 +1763,38 @@ export function StudioWorkbench({
                   />
                 </div>
                 <div className="px-2.5 pb-3 pt-1.5">
-                  <div className="truncate text-[11px] font-medium tracking-wide text-zinc-400">
-                    {CATEGORY_TABS.find((t) => t.key === item.category)?.label}
-                  </div>
-                  <div className="mt-0.5 truncate text-sm font-medium leading-snug text-zinc-900">
-                    {item.name}
-                  </div>
-                  {knownPriceYuan !== null ? (
-                    <div className="mt-1 text-sm font-bold tabular-nums text-zinc-900">
-                      ¥{knownPriceYuan}
+                  <div className="flex items-end justify-between gap-1.5">
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[11px] font-medium tracking-wide text-zinc-400">
+                        {CATEGORY_TABS.find((t) => t.key === item.category)?.label}
+                      </div>
+                      <div className="mt-0.5 truncate text-sm font-medium leading-snug text-zinc-900">
+                        {item.name}
+                      </div>
+                      {knownPriceYuan !== null ? (
+                        <div className="mt-1 text-sm font-bold tabular-nums text-zinc-900">
+                          ¥{knownPriceYuan}
+                        </div>
+                      ) : null}
                     </div>
-                  ) : null}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const nextEquipped = { ...equipped, [item.category]: item };
+                        setEquipped(nextEquipped);
+                        syncRightPanelToEquipped(nextEquipped);
+                        setMobilePanel('stage');
+                      }}
+                      className={`lg:hidden shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
+                        equipped[item.category]?.id === item.id
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-[#5c7da8] text-white shadow-xs active:bg-[#4b6a94]'
+                      }`}
+                    >
+                      {equipped[item.category]?.id === item.id ? '已上身' : '试穿'}
+                    </button>
+                  </div>
                 </div>
               </div>
               );

@@ -1,4 +1,5 @@
 import type { FaceMaskStrategy } from './image-privacy';
+import { clearPosterCutoutCaches } from './poster-cutout';
 import type { PrivacyMode } from './profile-shared';
 
 export const LOCAL_MEDIA_DB_NAME = 'fitcheck-local-media';
@@ -482,6 +483,7 @@ export async function purgeUserLocalMediaVerified(userId: string): Promise<{
   purgedUserRecords: boolean;
   deletedEmptyDatabase: boolean;
 }> {
+  clearPosterCutoutCaches();
   if (typeof indexedDB === 'undefined') {
     clearScopedWebStorage(userId, true);
     return { purgedUserRecords: true, deletedEmptyDatabase: false };

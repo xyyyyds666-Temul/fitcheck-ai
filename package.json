@@ -13,6 +13,7 @@
     "eval": "tsx evals/run_eval.mts"
   },
   "dependencies": {
+    "@mediapipe/tasks-vision": "^1.5.0",
     "@prisma/client": "6.19.3",
     "next": "16.4.6",
     "react": "19.3.1",
