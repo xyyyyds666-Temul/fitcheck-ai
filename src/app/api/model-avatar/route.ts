@@ -78,8 +78,9 @@ async function tryAcquireSlot(scopeKey: string, maxLimit: number): Promise<boole
   const db = getPrismaClient();
   const nowIso = new Date().toISOString();
   await db.$executeRaw`
-    INSERT OR IGNORE INTO "LiveUsageCounter" ("scopeKey", "usedCount", "updatedAt")
+    INSERT INTO "LiveUsageCounter" ("scopeKey", "usedCount", "updatedAt")
     VALUES (${scopeKey}, 0, ${nowIso})
+    ON CONFLICT("scopeKey") DO NOTHING
   `;
   const affected = await db.$executeRaw`
     UPDATE "LiveUsageCounter"

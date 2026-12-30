@@ -14,7 +14,10 @@ export async function GET() {
 
   try {
     const snapshot = await getMemorySnapshot(auth.user.id);
-    return NextResponse.json({ snapshot }, { status: 200 });
+    return NextResponse.json(
+      { snapshot },
+      { status: 200, headers: { 'Cache-Control': 'no-store, max-age=0' } },
+    );
   } catch (err) {
     if (err instanceof ProfileValidationError) {
       return NextResponse.json(

@@ -433,34 +433,37 @@ async function consumeDailyLiveTextSlot(db: PrismaClient): Promise<string | null
   if (cap <= 0) return null;
   // Share the exact same `vlm:daily:` counter key as src/lib/analyze.ts so total spend never exceeds DAILY_LIVE_VLM_CAP
   const scopeKey = `vlm:daily:${formatShanghaiDayKey()}`;
+  const nowIso = new Date().toISOString();
   const updated = await db.$executeRaw`
     INSERT INTO "LiveUsageCounter" ("scopeKey", "usedCount", "updatedAt")
-    VALUES (${scopeKey}, 1, CURRENT_TIMESTAMP)
+    VALUES (${scopeKey}, 1, ${nowIso})
     ON CONFLICT("scopeKey") DO UPDATE SET
       "usedCount" = "usedCount" + 1,
-      "updatedAt" = CURRENT_TIMESTAMP
+      "updatedAt" = ${nowIso}
     WHERE "LiveUsageCounter"."usedCount" < ${cap}
   `;
   return updated > 0 ? scopeKey : null;
 }
 
 async function refundDailyLiveTextSlot(db: PrismaClient, scopeKey: string): Promise<void> {
+  const nowIso = new Date().toISOString();
   await db.$executeRaw`
     UPDATE "LiveUsageCounter"
-    SET "usedCount" = MAX(0, "usedCount" - 1),
-        "updatedAt" = CURRENT_TIMESTAMP
+    SET "usedCount" = CASE WHEN "usedCount" > 0 THEN "usedCount" - 1 ELSE 0 END,
+        "updatedAt" = ${nowIso}
     WHERE "scopeKey" = ${scopeKey}
   `;
 }
 
 async function recordUncertainLiveTextSlot(db: PrismaClient): Promise<void> {
   const uncertainKey = `vlm:uncertain:${formatShanghaiDayKey()}`;
+  const nowIso = new Date().toISOString();
   await db.$executeRaw`
     INSERT INTO "LiveUsageCounter" ("scopeKey", "usedCount", "updatedAt")
-    VALUES (${uncertainKey}, 1, CURRENT_TIMESTAMP)
+    VALUES (${uncertainKey}, 1, ${nowIso})
     ON CONFLICT("scopeKey") DO UPDATE SET
       "usedCount" = "usedCount" + 1,
-      "updatedAt" = CURRENT_TIMESTAMP
+      "updatedAt" = ${nowIso}
   `;
 }
 

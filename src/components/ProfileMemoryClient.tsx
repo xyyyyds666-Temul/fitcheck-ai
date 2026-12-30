@@ -23,6 +23,7 @@ import {
   processLocalAvatarImage,
   processLocalWardrobeThumbnail,
 } from '@/lib/image-privacy';
+import { clearPosterCutoutCaches } from '@/lib/poster-cutout';
 import {
   DEFAULT_PRESET_AVATAR_ID,
   PRESET_AVATARS,
@@ -426,6 +427,7 @@ export function ProfileMemoryClient({
             router.push('/auth?destroyed=1');
             router.refresh();
           } else if (msg.type === 'PRIVACY_TIER_CHANGED') {
+            clearPosterCutoutCaches();
             currentPrivacyModeRef.current = msg.privacyMode;
             setPrivacyMode(msg.privacyMode);
             releaseStagedL2DraftMemory();

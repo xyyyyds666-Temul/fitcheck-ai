@@ -907,6 +907,9 @@ export async function executePrivacyTierTransition(
       purgedIncompatiblePhoto = true;
     }
 
+    if (mustPurgeLocal || committedMode !== 'L3_FULL_LOCAL') {
+      clearPosterCutoutCaches();
+    }
     clearPendingAvatarCleanupMarker(userId, storage);
   } catch {
     let rollbackSucceeded = false;
