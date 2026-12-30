@@ -2309,7 +2309,7 @@ export function loadImageElement(src: string | null): Promise<HTMLImageElement |
 }
 
 export interface SavePosterResult {
-  method: 'share' | 'download' | 'longpress';
+  method: 'share' | 'download' | 'longpress' | 'cancelled';
   message: string;
 }
 
@@ -2338,7 +2338,7 @@ export async function savePosterBlob(blob: Blob, filename: string): Promise<Save
     } catch (err) {
       const name = err instanceof Error ? err.name : '';
       if (name === 'AbortError') {
-        return { method: 'longpress', message: '已取消分享；你也可以长按上方海报图片保存到相册。' };
+        return { method: 'cancelled', message: '已取消分享；你也可以长按上方海报图片保存到相册。' };
       }
     }
   }

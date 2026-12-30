@@ -697,7 +697,13 @@ export async function processLocalGarmentScreenshot(
       target.height,
     );
 
-    const previewBlob = await canvasToBlob(canvas, 'image/jpeg', 0.92);
+    let previewBlob = await canvasToBlob(canvas, 'image/jpeg', 0.92);
+    // Keep uploaded garment previews safely under the server-side 2 MB image hard limit.
+    const MAX_UPLOAD_BLOB_BYTES = 1_900_000;
+    for (const q of [0.82, 0.72, 0.62]) {
+      if (previewBlob.size <= MAX_UPLOAD_BLOB_BYTES) break;
+      previewBlob = await canvasToBlob(canvas, 'image/jpeg', q);
+    }
     const dataUrl = await blobToDataUrl(previewBlob);
 
     let thumbBlob = previewBlob;

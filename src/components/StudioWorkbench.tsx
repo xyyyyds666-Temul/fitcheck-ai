@@ -28,6 +28,7 @@ import {
   processLocalGarmentScreenshot,
   processLocalWardrobeThumbnail,
 } from '@/lib/image-privacy';
+import { clearPosterCutoutCaches } from '@/lib/poster-cutout';
 import { PLATFORM_TAG_OPTIONS, type SerializedTryOnLook } from '@/lib/looks-shared';
 import type { SerializedWardrobeItem } from '@/lib/profile-shared';
 import type { TryOnProviderKind, VlmProviderKind } from '@/lib/quota';
@@ -466,6 +467,12 @@ export function StudioWorkbench({
       try {
         channel = new BroadcastChannel(ACCOUNT_LIFECYCLE_CHANNEL);
         channel.onmessage = (event: MessageEvent<AccountLifecycleMessage>) => {
+          if (
+            event.data?.userId === userId &&
+            (event.data.type === 'ACCOUNT_DESTROYING' || event.data.type === 'ACCOUNT_DESTROYED')
+          ) {
+            clearPosterCutoutCaches();
+          }
           if (event.data?.userId === userId && event.data.type === 'ACCOUNT_DESTROYED') {
             destroyedRef.current = true;
             userOverrodeAvatarRef.current = false;

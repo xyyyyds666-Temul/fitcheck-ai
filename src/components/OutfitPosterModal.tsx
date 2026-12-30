@@ -263,6 +263,7 @@ export function OutfitPosterModal({
         : createDefaultLayout(ids, themeIdRef.current);
       layoutRef.current = next;
       setLayout(next);
+      editingOriginalRef.current = null;
       setEditingElementId(null);
     } else if (!open && wasOpen) {
       cancelActiveDrag();
@@ -527,6 +528,9 @@ export function OutfitPosterModal({
 
   function handleToggleLock() {
     cancelActiveDrag();
+    if (editingOriginalRef.current) {
+      cancelInlineEdit();
+    }
     const nextLocked = !layoutRef.current.locked;
     const nextLayout: PosterLayoutState = {
       ...layoutRef.current,
@@ -816,6 +820,14 @@ export function OutfitPosterModal({
                 {resolvedZOrder.map((id, idx) => {
                   const box = boxById.get(id);
                   if (!box) return null;
+                  // Match drawEditorialPinkPoster: skip invisible foreground person handle when cutout isn't drawn.
+                  if (
+                    themeId === 'editorial-pink' &&
+                    box.kind === 'person' &&
+                    !(portraitMode === 'cutout' && loadedAssetsRef.current?.personCutoutCanvas)
+                  ) {
+                    return null;
+                  }
                   const rawOffset = layout.offsets[id];
                   const offset = rawOffset
                     ? clampPosterOffset(box, rawOffset, POSTER_WIDTH, POSTER_HEIGHT)

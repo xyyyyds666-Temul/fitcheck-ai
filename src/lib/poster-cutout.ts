@@ -57,9 +57,11 @@ type MediaPipeSegmenter = {
     categoryMask?: { close(): void };
     close(): void;
   };
+  close?(): void;
 };
 
 let segmenterPromise: Promise<MediaPipeSegmenter> | null = null;
+let cutoutEpoch = 0;
 
 function isValidDims(width: number, height: number): boolean {
   return (
@@ -860,11 +862,29 @@ function computeScaledSize(width: number, height: number, maxSide: number): { wi
 }
 
 /**
- * Releases all in-memory cutout canvases (privacy zero-residue guarantee on account destroy).
+ * Releases all in-memory cutout canvases and resets the MediaPipe segmenter instance
+ * (privacy zero-residue guarantee on account destroy / tier downgrade).
+ * Increments `cutoutEpoch` so any in-flight cutout started before cleanup cannot re-populate caches.
  */
 export function clearPosterCutoutCaches(): void {
+  cutoutEpoch += 1;
   personCutoutCache.clear();
   garmentCutoutCache.clear();
+  const pending = segmenterPromise;
+  segmenterPromise = null;
+  if (pending) {
+    void pending
+      .then((seg) => {
+        try {
+          seg.close?.();
+        } catch {
+          // ignore WASM teardown errors
+        }
+      })
+      .catch(() => {
+        // ignore failed initialization during teardown
+      });
+  }
 }
 
 function drawOriginalCanvas(image: HTMLImageElement, maxSide: number): HTMLCanvasElement {
@@ -1078,6 +1098,7 @@ export async function cutoutPersonLocally(image: HTMLImageElement): Promise<Cuto
     throw new Error('cutoutPersonLocally requires a browser environment');
   }
 
+  const startEpoch = cutoutEpoch;
   const cacheKey = image.currentSrc || image.src || '';
   const cached = getCache(personCutoutCache, cacheKey);
   if (cached) {
@@ -1086,6 +1107,10 @@ export async function cutoutPersonLocally(image: HTMLImageElement): Promise<Cuto
 
   try {
     const segmenter = await getOrCreateSegmenter();
+    if (cutoutEpoch !== startEpoch) {
+      const canvas = drawOriginalCanvas(image, PERSON_MAX_SIDE);
+      return { canvas, method: 'original', width: canvas.width, height: canvas.height };
+    }
     const rawResult = withSilencedTfliteInfoLogs(() => segmenter.segment(image));
     let maskAlpha: Uint8ClampedArray | null = null;
     let maskWidth = 0;
@@ -1146,7 +1171,9 @@ export async function cutoutPersonLocally(image: HTMLImageElement): Promise<Cuto
             width: cropped.width,
             height: cropped.height,
           };
-          setCache(personCutoutCache, cacheKey, result);
+          if (cutoutEpoch === startEpoch) {
+            setCache(personCutoutCache, cacheKey, result);
+          }
           return result;
         }
       }
@@ -1156,7 +1183,7 @@ export async function cutoutPersonLocally(image: HTMLImageElement): Promise<Cuto
   }
 
   const fallbackResult = applyFloodFillCutout(image, PERSON_MAX_SIDE);
-  if (fallbackResult.method !== 'original') {
+  if (fallbackResult.method !== 'original' && cutoutEpoch === startEpoch) {
     setCache(personCutoutCache, cacheKey, fallbackResult);
   }
   return fallbackResult;
