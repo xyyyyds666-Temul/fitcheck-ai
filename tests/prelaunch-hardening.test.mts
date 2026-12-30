@@ -114,12 +114,11 @@ test('pk-recommend writes ISO-8601 updatedAt and shares vlm:daily:<shanghai-day>
 });
 
 test('GET /api/profile and GET /api/profile/wardrobe route handlers return 401 without session cookie', async () => {
-  // Confirm exported handlers execute cleanly with no cookie (no-store verified on authenticated branch)
+  // Ensures auth guard rejects unauthenticated requests cleanly.
   const pRes = await getProfileRoute();
   assert.equal(pRes.status, 401);
   const wRes = await getWardrobeRoute();
   assert.equal(wRes.status, 401);
-  // Keep SESSION_COOKIE_NAME referenced cleanly if future Request-based route overload is added
   assert.ok(SESSION_COOKIE_NAME.length > 0);
 });
 

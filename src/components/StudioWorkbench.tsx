@@ -471,17 +471,35 @@ export function StudioWorkbench({
           if (!msg || msg.userId !== userId) return;
           if (msg.type === 'PRIVACY_TIER_CHANGED') {
             clearPosterCutoutCaches();
+            // Immediately invalidate in-flight requests so stale L3 results can never overwrite state after downgrade.
+            tryOnReqSeqRef.current += 1;
+            analyzeReqSeqRef.current += 1;
+            dropFileSeqRef.current += 1;
+            setIsGenerating(false);
+            setAnalyzing(false);
+            if (msg.privacyMode !== 'L3_FULL_LOCAL') {
+              userOverrodeAvatarRef.current = false;
+              setAvatarDataUrl(null);
+              setSavedDefaultAvatarUrl(null);
+              setResultImageUrl(null);
+            }
             void reconcileLocalAvatarWithPrivacyMode(userId, msg.privacyMode)
               .then((rec) => {
                 if (destroyedRef.current) return;
-                if (!rec) {
+                if (!rec.storedAvatar || rec.purgedIncompatiblePhoto || rec.purgedLegacyL2) {
                   userOverrodeAvatarRef.current = false;
                   setAvatarDataUrl(null);
                   setSavedDefaultAvatarUrl(null);
                   setResultImageUrl(null);
                 }
               })
-              .catch(() => {});
+              .catch(() => {
+                if (destroyedRef.current) return;
+                userOverrodeAvatarRef.current = false;
+                setAvatarDataUrl(null);
+                setSavedDefaultAvatarUrl(null);
+                setResultImageUrl(null);
+              });
             return;
           }
           if (msg.type === 'ACCOUNT_DESTROYING' || msg.type === 'ACCOUNT_DESTROYED') {

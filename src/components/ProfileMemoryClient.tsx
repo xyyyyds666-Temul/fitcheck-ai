@@ -427,13 +427,13 @@ export function ProfileMemoryClient({
             router.push('/auth?destroyed=1');
             router.refresh();
           } else if (msg.type === 'PRIVACY_TIER_CHANGED') {
+            clearPosterCutoutCaches();
             currentPrivacyModeRef.current = msg.privacyMode;
             setPrivacyMode(msg.privacyMode);
             releaseStagedL2DraftMemory();
             setStagedL2Draft(null);
             const currentMeta = localAvatarMetaRef.current;
             if (currentMeta && isAvatarIncompatibleWithPrivacyMode(currentMeta, msg.privacyMode)) {
-              clearPosterCutoutCaches();
               if (avatarUrlRef.current) {
                 URL.revokeObjectURL(avatarUrlRef.current);
                 avatarUrlRef.current = null;

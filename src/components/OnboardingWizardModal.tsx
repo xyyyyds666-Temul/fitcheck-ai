@@ -329,12 +329,12 @@ export function OnboardingWizardModal({
           img.onerror = () => resolve(null);
           img.src = data.modelImageDataUrl!;
         });
-        if (rasterized) {
-          blob = rasterized.blob;
-          previewUrl = rasterized.dataUrl;
-        } else {
-          blob = await dataUrlToBlob(data.modelImageDataUrl);
+        if (!rasterized) {
+          setStepError('浏览器暂不支持将演示模特转换为 PNG，请点击下方先使用你上传的原图作为默认形象。');
+          return;
         }
+        blob = rasterized.blob;
+        previewUrl = rasterized.dataUrl;
       } else {
         blob = await dataUrlToBlob(data.modelImageDataUrl);
       }
