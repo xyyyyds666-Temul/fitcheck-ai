@@ -9,6 +9,7 @@ import {
   evaluateGarmentFit,
 } from './fit-engine';
 import { WARDROBE_CATEGORIES, type WardrobeCategory } from './profile-shared';
+import { formatShanghaiDayKey } from './quota';
 import {
   type ScoreBreakdown,
   isValidLegacyFiveRanking,
@@ -456,7 +457,7 @@ export async function getDailyLiveVlmUsageSnapshot(
   db: PrismaClient = getPrismaClient(),
   nowMs = Date.now(),
 ): Promise<DailyLiveVlmUsageSnapshot> {
-  const dayKey = formatLocalDayKey(nowMs);
+  const dayKey = formatShanghaiDayKey(nowMs);
   const dailyKey = `vlm:daily:${dayKey}`;
   const confirmedKey = `vlm:confirmed:${dayKey}`;
   const uncertainKey = `vlm:uncertain:${dayKey}`;
@@ -488,14 +489,6 @@ async function incrementDiagnosticCounter(
     ON CONFLICT("scopeKey") DO UPDATE
     SET "usedCount" = "usedCount" + 1, "updatedAt" = ${nowIso}
   `.catch(() => {});
-}
-
-function formatLocalDayKey(nowMs: number): string {
-  const d = new Date(nowMs);
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
 }
 
 async function tryAcquireAtomicCounterSlot(
@@ -597,7 +590,7 @@ async function reserveServerFundedLiveVlmQuota(
   const cooldownKey = `vlm:cooldown:${userHash}:${compositeSha256.slice(0, 24)}`;
   const minuteBucket = Math.floor(nowMs / PER_USER_LIVE_VLM_WINDOW_MS);
   const userRateKey = `vlm:rate:${userHash}:${minuteBucket}`;
-  const dayKey = formatLocalDayKey(nowMs);
+  const dayKey = formatShanghaiDayKey(nowMs);
   const dailyKey = `vlm:daily:${dayKey}`;
   const confirmedKey = `vlm:confirmed:${dayKey}`;
   const uncertainKey = `vlm:uncertain:${dayKey}`;

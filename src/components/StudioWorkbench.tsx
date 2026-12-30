@@ -467,13 +467,27 @@ export function StudioWorkbench({
       try {
         channel = new BroadcastChannel(ACCOUNT_LIFECYCLE_CHANNEL);
         channel.onmessage = (event: MessageEvent<AccountLifecycleMessage>) => {
-          if (
-            event.data?.userId === userId &&
-            (event.data.type === 'ACCOUNT_DESTROYING' || event.data.type === 'ACCOUNT_DESTROYED')
-          ) {
+          const msg = event.data;
+          if (!msg || msg.userId !== userId) return;
+          if (msg.type === 'PRIVACY_TIER_CHANGED') {
+            clearPosterCutoutCaches();
+            void reconcileLocalAvatarWithPrivacyMode(userId, msg.privacyMode)
+              .then((rec) => {
+                if (destroyedRef.current) return;
+                if (!rec) {
+                  userOverrodeAvatarRef.current = false;
+                  setAvatarDataUrl(null);
+                  setSavedDefaultAvatarUrl(null);
+                  setResultImageUrl(null);
+                }
+              })
+              .catch(() => {});
+            return;
+          }
+          if (msg.type === 'ACCOUNT_DESTROYING' || msg.type === 'ACCOUNT_DESTROYED') {
             clearPosterCutoutCaches();
           }
-          if (event.data?.userId === userId && event.data.type === 'ACCOUNT_DESTROYED') {
+          if (msg.type === 'ACCOUNT_DESTROYED') {
             destroyedRef.current = true;
             userOverrodeAvatarRef.current = false;
             pendingRecallAnalysisIdRef.current = null;
@@ -860,44 +874,49 @@ export function StudioWorkbench({
     if (droppedFiles.length > 0) {
       const seq = ++dropFileSeqRef.current;
       void (async () => {
-        const processed = await processLocalGarmentScreenshot(droppedFiles[0]);
-        if (destroyedRef.current || seq !== dropFileSeqRef.current) return;
-        const newId = `g-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-        const rawName = droppedFiles[0].name.replace(/\.[^.]+$/, '').slice(0, 24).trim();
-        const newItem: LibraryGarment = {
-          id: newId,
-          category: slotKey,
-          name: rawName || '拖入单品',
-          imageDataUrl: processed.dataUrl,
-          createdAt: Date.now(),
-        };
         try {
-          const blob = await dataUrlToBlob(processed.dataUrl);
+          const processed = await processLocalGarmentScreenshot(droppedFiles[0]);
           if (destroyedRef.current || seq !== dropFileSeqRef.current) return;
-          await saveLocalGarmentThumb(userId, `studio:${newId}`, blob);
+          const newId = `g-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+          const rawName = droppedFiles[0].name.replace(/\.[^.]+$/, '').slice(0, 24).trim();
+          const newItem: LibraryGarment = {
+            id: newId,
+            category: slotKey,
+            name: rawName || '拖入单品',
+            imageDataUrl: processed.dataUrl,
+            createdAt: Date.now(),
+          };
+          try {
+            const blob = await dataUrlToBlob(processed.dataUrl);
+            if (destroyedRef.current || seq !== dropFileSeqRef.current) return;
+            await saveLocalGarmentThumb(userId, `studio:${newId}`, blob);
+          } catch {
+            if (destroyedRef.current) return;
+            // Ignore IDB write errors when account is active.
+          }
+          if (destroyedRef.current || seq !== dropFileSeqRef.current) return;
+          setLibraryItems((prev) => {
+            const next = [newItem, ...prev];
+            writeStudioGarmentsMeta(
+              userId,
+              next
+                .filter((it) => !it.id.startsWith('analysis-'))
+                .map((it) => ({
+                  id: it.id,
+                  category: it.category,
+                  name: it.name,
+                  createdAt: it.createdAt,
+                })),
+            );
+            return next;
+          });
+          const nextEquipped = { ...equippedRef.current, [slotKey]: newItem };
+          setEquipped(nextEquipped);
+          syncRightPanelToEquipped(nextEquipped);
         } catch {
-          if (destroyedRef.current) return;
-          // Ignore IDB write errors when account is active.
+          if (destroyedRef.current || seq !== dropFileSeqRef.current) return;
+          showDiagnosisError('拖入图片读取失败，请确认是有效的 JPG/PNG/WebP 图片且大小不超过限制。', null);
         }
-        if (destroyedRef.current || seq !== dropFileSeqRef.current) return;
-        setLibraryItems((prev) => {
-          const next = [newItem, ...prev];
-          writeStudioGarmentsMeta(
-            userId,
-            next
-              .filter((it) => !it.id.startsWith('analysis-'))
-              .map((it) => ({
-                id: it.id,
-                category: it.category,
-                name: it.name,
-                createdAt: it.createdAt,
-              })),
-          );
-          return next;
-        });
-        const nextEquipped = { ...equippedRef.current, [slotKey]: newItem };
-        setEquipped(nextEquipped);
-        syncRightPanelToEquipped(nextEquipped);
       })();
     }
   }

@@ -298,7 +298,46 @@ export function OnboardingWizardModal({
         return;
       }
 
-      const blob = await dataUrlToBlob(data.modelImageDataUrl);
+      let blob: Blob;
+      let previewUrl = data.modelImageDataUrl;
+      if (data.modelImageDataUrl.startsWith('data:image/svg+xml')) {
+        // Rasterize mock SVG avatar to PNG so subsequent POST /api/tryon calls pass strict image MIME validation.
+        const rasterized = await new Promise<{ blob: Blob; dataUrl: string } | null>((resolve) => {
+          const img = new Image();
+          img.onload = () => {
+            try {
+              const canvas = document.createElement('canvas');
+              canvas.width = 512;
+              canvas.height = 768;
+              const ctx = canvas.getContext('2d');
+              if (!ctx) {
+                resolve(null);
+                return;
+              }
+              ctx.fillStyle = '#f7f5f2';
+              ctx.fillRect(0, 0, canvas.width, canvas.height);
+              ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+              const pngUrl = canvas.toDataURL('image/png');
+              canvas.toBlob(
+                (b) => resolve(b ? { blob: b, dataUrl: pngUrl } : null),
+                'image/png',
+              );
+            } catch {
+              resolve(null);
+            }
+          };
+          img.onerror = () => resolve(null);
+          img.src = data.modelImageDataUrl!;
+        });
+        if (rasterized) {
+          blob = rasterized.blob;
+          previewUrl = rasterized.dataUrl;
+        } else {
+          blob = await dataUrlToBlob(data.modelImageDataUrl);
+        }
+      } else {
+        blob = await dataUrlToBlob(data.modelImageDataUrl);
+      }
       if (dismissedRef.current) return;
       await saveLocalAvatar(userId, {
         mode: 'L3_FULL_LOCAL',
@@ -308,7 +347,7 @@ export function OnboardingWizardModal({
       });
 
       setProgress(100);
-      setGeneratedModelUrl(data.modelImageDataUrl);
+      setGeneratedModelUrl(previewUrl);
       setGeneratedProvider(data.provider === 'mock' ? 'Mock 演示模特' : '火山方舟 Seedream 5.0 Pro');
       setGeneratedElapsedMs(typeof data.elapsedMs === 'number' ? data.elapsedMs : null);
     } catch (err) {

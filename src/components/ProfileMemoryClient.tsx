@@ -23,6 +23,7 @@ import {
   processLocalAvatarImage,
   processLocalWardrobeThumbnail,
 } from '@/lib/image-privacy';
+import { clearPosterCutoutCaches } from '@/lib/poster-cutout';
 import {
   DEFAULT_PRESET_AVATAR_ID,
   PRESET_AVATARS,
@@ -432,6 +433,7 @@ export function ProfileMemoryClient({
             setStagedL2Draft(null);
             const currentMeta = localAvatarMetaRef.current;
             if (currentMeta && isAvatarIncompatibleWithPrivacyMode(currentMeta, msg.privacyMode)) {
+              clearPosterCutoutCaches();
               if (avatarUrlRef.current) {
                 URL.revokeObjectURL(avatarUrlRef.current);
                 avatarUrlRef.current = null;

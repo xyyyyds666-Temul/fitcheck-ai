@@ -16,7 +16,7 @@
 - **数据隔离红线（C 档安全项）**：所有读写查询必须以服务端会话解析出的 `auth.user.id` 为准过滤，严禁信任前端传入的 `userId`（仅 `POST /api/auth/destroy` 额外核对 `expectedUserId === auth.user.id` 做防跨标签页串号二次确认）。
 - **CSRF 与请求体保护**：
   - 所有状态修改接口（`POST` / `PUT` / `PATCH` / `DELETE`）均调用 `verifySameOriginMutation` 校验同源 `Origin` / `Referer` / `Sec-Fetch-Site`（不通过返回 `403 FORBIDDEN_CROSS_ORIGIN | ORIGIN_MISMATCH | REFERER_MISMATCH | INVALID_ORIGIN | INVALID_REFERER | ORIGIN_RESOLUTION_FAILED | MISSING_ORIGIN_PROOF`）；开启 `requireJsonContentType: true` 的接口在 `Content-Type` 非 `application/json` 时返回 `415 UNSUPPORTED_MEDIA_TYPE`。
-  - 所有**接收 JSON 请求体**的写接口均调用 `readBoundedJsonBody` 流式限制体积（默认 `32KB`，注册/登录 `16KB`，识衣 `6MB`；超限返回 `413 PAYLOAD_TOO_LARGE`，非法/空 JSON 返回 `400 INVALID_JSON | INVALID_PAYLOAD | READ_BODY_FAILED`）。无请求体的写接口（`POST /api/auth/logout`、`DELETE /api/profile/wardrobe/[id]`、`DELETE /api/analyze`）不调用 `readBoundedJsonBody`。
+  - 所有**接收 JSON 请求体**的写接口均调用 `readBoundedJsonBody` 流式限制体积（默认 `32KB`，注册/登录 `16KB`，识衣 `24MB`；超限返回 `413 PAYLOAD_TOO_LARGE`，非法/空 JSON 返回 `400 INVALID_JSON | INVALID_PAYLOAD | READ_BODY_FAILED`）。无请求体的写接口（`POST /api/auth/logout`、`DELETE /api/profile/wardrobe/[id]`、`DELETE /api/analyze`）不调用 `readBoundedJsonBody`。
 - **统一错误响应结构**：
   ```json
   { "error": "<UPPER_SNAKE_ERROR_CODE>", "message": "<面向用户的中文可读提示>" }
@@ -71,7 +71,7 @@
 ```
 
 ### `POST /api/auth/register`（免登录，同源 JSON ≤ 16KB）
-- **请求体**：`{ "username": string, "email": string, "password": string }`
+- **请求体**：`{ "username": string, "email"?: string, "password": string }`（`email` 选填，缺省时由服务端派生内部唯一标识）
 - **成功 `201`**：`{ "user": PublicUser }`，同时通过 `Set-Cookie` 写入 HttpOnly `fitcheck_session`。
 - **错误**：`400 REGISTER_REJECTED`（用户名/邮箱/密码格式不合法）、`409 REGISTER_REJECTED`（预检发现用户名或邮箱已存在）、`409 REGISTER_CONFLICT`（底层并发唯一索引冲突 `P2002`）。
 
@@ -234,7 +234,7 @@
   - `400`：`UNEXPECTED_FIELD`、`INVALID_OUTFIT_IMAGE_LIST`、`TOO_MANY_OUTFIT_IMAGES`、`INVALID_IMAGE_DATA`、`INVALID_DATA_URL`、`UNSUPPORTED_IMAGE_MIME`、`CORRUPT_BASE64`、`IMAGE_TOO_SMALL`、`INVALID_IMAGE_MAGIC`、`IMAGE_MIME_MISMATCH`、`UNSAFE_IMAGE_DIMENSIONS`、`INVALID_PLATFORM_TAG`、`INVALID_PRICE`、`INVALID_BYOK_KEY`、`INVALID_BYOK_PROVIDER`、`BYOK_KEY_REQUIRED_FOR_OVERRIDE`、`INVALID_JSON`、`INVALID_PAYLOAD`、`READ_BODY_FAILED`；
   - `401`：`UNAUTHORIZED`（未登录）或 `UPSTREAM_AUTH_FAILED`（实模/BYOK 密钥被上游拒绝）；
   - `403`：CSRF 同源校验拒绝；
-  - `413`：`PAYLOAD_TOO_LARGE`（请求体超 6MB）或 `IMAGE_TOO_LARGE`（单张图片超 2MB 上限）；
+  - `413`：`PAYLOAD_TOO_LARGE`（请求体超 24MB）或 `IMAGE_TOO_LARGE`（单张图片超 2MB 上限）；
   - `415`：`UNSUPPORTED_MEDIA_TYPE`；
   - `429`：`LIVE_VLM_REFRESH_COOLDOWN`、`LIVE_VLM_RATE_LIMITED`、`LIVE_VLM_DAILY_CAP_REACHED`、`UPSTREAM_RATE_LIMITED`；
   - `502 / 503 / 504`：`MISSING_VLM_API_KEY`（`503`）、`UPSTREAM_HTTP_ERROR` / `UPSTREAM_INVALID_JSON_BODY` / `UPSTREAM_EMPTY_RESPONSE` / `UPSTREAM_EMPTY_CHOICES` / `UPSTREAM_EMPTY_CONTENT` / `UPSTREAM_PARSE_ERROR` / `UPSTREAM_EMPTY_SPECS` / `UPSTREAM_NETWORK_ERROR`（`502`）、`UPSTREAM_TIMEOUT` / `UPSTREAM_BODY_TIMEOUT`（`504`）。
@@ -319,7 +319,7 @@
 - **成功 `201`**：`{ "ok": true, "look": SerializedTryOnLook }`。
 
 ### `PATCH /api/looks/[id]`（需登录，同源 JSON ≤ 32KB）
-- **用途**：切换「❤️ 收藏（`isFavorite`）」、标记「淘汰避雷（`verdict: "favorite" | "eliminate"`）」或更新 `pkGroupName`；当触发收藏/淘汰时，自动从搭配标题、槽位单品名与关联体检中提炼版型/材质与风格关键词（如 `学院风`、`法式慵懒`；淘汰避雷加 `避雷` 前缀）写回当前用户 `BodyProfile.styleMemoryJson`（保留 `presetLocked`）。
+- **用途**：切换「❤️ 收藏（`isFavorite`）」、标记「淘汰避雷（`verdict: "favorite" | "eliminate"`）」或更新 `pkGroupName`（亦支持可选更新 `title` / `platformTag` / `priceCny`）；当触发收藏/淘汰时，自动从搭配标题、槽位单品名与关联体检中提炼版型/材质与风格关键词（如 `学院风`、`法式慵懒`；淘汰避雷加 `避雷` 前缀）写回当前用户 `BodyProfile.styleMemoryJson`（保留 `presetLocked`）。
 - **成功 `200`**：`{ "ok": true, "look": SerializedTryOnLook, "updatedStyleMemory": { "liked": [...], "avoid": [...] }, "addedTags": [...], "hasBodyProfile": true }`。
 
 ### `DELETE /api/looks/[id]`（需登录，同源请求，无 JSON 请求体）
