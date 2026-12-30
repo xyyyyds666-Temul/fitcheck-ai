@@ -1475,7 +1475,7 @@ export function StudioWorkbench({
         </p>
 
         {/* Draggable garment cards grid */}
-        <div className="mt-3 grid max-h-[720px] grid-cols-2 content-start auto-rows-max gap-2.5 overflow-y-auto pr-0.5">
+        <div className="mt-3 grid max-h-[760px] grid-cols-2 content-start auto-rows-max gap-3 overflow-y-auto pr-0.5">
           {activeTab === 'daily' && initialWardrobeItems.length === 0 ? (
             <div className="col-span-2 flex flex-col items-center justify-center rounded-xl border border-dashed border-zinc-200 bg-zinc-50 px-3 py-10 text-center text-[11px] text-zinc-400">
               <span>尚未录入常穿衣橱</span>
@@ -1517,25 +1517,25 @@ export function StudioWorkbench({
                       syncRightPanelToEquipped(nextEquipped);
                     }
                   }}
-                  className={`group relative overflow-hidden rounded-xl border border-zinc-200 bg-white transition ${
+                  className={`group relative overflow-hidden rounded-xl border border-zinc-200/80 bg-white transition ${
                     cardObj
-                      ? 'cursor-grab hover:border-orange-400 active:cursor-grabbing'
+                      ? 'cursor-grab hover:border-zinc-400 active:cursor-grabbing'
                       : ''
                   }`}
                 >
                   {imgUrl ? (
-                    <div className="flex h-28 items-center justify-center bg-zinc-50 p-1">
+                    <div className="flex aspect-[4/5] w-full items-center justify-center bg-white p-2.5">
                       <img
                         src={imgUrl}
                         alt={wItem.name}
                         draggable={false}
-                        className="max-h-full w-auto max-w-full object-contain"
+                        className="h-full w-full object-contain"
                       />
                     </div>
                   ) : (
-                    <label className="flex h-28 cursor-pointer flex-col items-center justify-center gap-1 bg-zinc-50 px-2 text-center text-[10px] text-zinc-500 hover:bg-amber-50/50">
+                    <label className="flex aspect-[4/5] w-full cursor-pointer flex-col items-center justify-center gap-1 bg-zinc-50/70 px-2 text-center text-[11px] text-zinc-500 hover:bg-amber-50/50">
                       <span className="font-semibold text-orange-700">+ 上传图片</span>
-                      <span className="text-[9px] text-zinc-400">仅存本机浏览器</span>
+                      <span className="text-[10px] text-zinc-400">仅存本机浏览器</span>
                       <input
                         type="file"
                         accept="image/jpeg,image/png,image/webp"
@@ -1562,12 +1562,12 @@ export function StudioWorkbench({
                       />
                     </label>
                   )}
-                  <div className="p-2">
-                    <div className="truncate text-[11px] font-semibold text-zinc-800">
-                      {wItem.name}
+                  <div className="px-2.5 pb-3 pt-1.5">
+                    <div className="truncate text-[11px] font-medium tracking-wide text-zinc-400">
+                      日常 · {wItem.color}
                     </div>
-                    <div className="flex items-center justify-between text-[10px] text-zinc-400">
-                      <span>日常 · {wItem.color}</span>
+                    <div className="mt-0.5 truncate text-sm font-medium leading-snug text-zinc-900">
+                      {wItem.name}
                     </div>
                   </div>
                 </div>
@@ -1579,7 +1579,29 @@ export function StudioWorkbench({
               <span className="mt-1">上传或 Ctrl+V 粘贴商品截图</span>
             </div>
           ) : (
-            filteredItems.map((item) => (
+            filteredItems.map((item) => {
+              const isSkipped = Boolean(skippedPriceIds[item.id]);
+              const rawSlotPrice = slotPrices[item.id];
+              const parsedSlotPrice = rawSlotPrice !== undefined ? Number(rawSlotPrice) : NaN;
+              const linkedAnalysisId = item.id.startsWith('analysis-')
+                ? item.id.slice('analysis-'.length)
+                : garmentToAnalysisMap[item.id];
+              const linkedAnalysis = linkedAnalysisId
+                ? analyses.find((a) => a.id === linkedAnalysisId)
+                : undefined;
+              const linkedPrice =
+                !isSkipped &&
+                typeof linkedAnalysis?.priceCny === 'number' &&
+                linkedAnalysis.priceCny > 0
+                  ? linkedAnalysis.priceCny
+                  : null;
+              const knownPriceYuan = isSkipped
+                ? null
+                : Number.isFinite(parsedSlotPrice) && parsedSlotPrice > 0
+                  ? parsedSlotPrice
+                  : linkedPrice;
+
+              return (
               <div
                 key={item.id}
                 draggable
@@ -1596,7 +1618,7 @@ export function StudioWorkbench({
                   setEquipped(nextEquipped);
                   syncRightPanelToEquipped(nextEquipped);
                 }}
-                className="group relative cursor-grab overflow-hidden rounded-xl border border-zinc-200 bg-white transition hover:border-orange-400 active:cursor-grabbing"
+                className="group relative cursor-grab overflow-hidden rounded-xl border border-zinc-200/80 bg-white transition hover:border-zinc-400 active:cursor-grabbing"
               >
                 <button
                   type="button"
@@ -1639,28 +1661,34 @@ export function StudioWorkbench({
                       syncRightPanelToEquipped(nextEquipped);
                     }
                   }}
-                  className="absolute right-1 top-1 z-10 hidden h-5 w-5 items-center justify-center rounded-full bg-zinc-900/70 text-[10px] text-white group-hover:flex"
+                  className="absolute right-1.5 top-1.5 z-10 hidden h-5 w-5 items-center justify-center rounded-full bg-zinc-900/70 text-[10px] text-white group-hover:flex"
                 >
                   ×
                 </button>
-                <div className="flex h-28 items-center justify-center bg-zinc-50 p-1">
+                <div className="flex aspect-[4/5] w-full items-center justify-center bg-white p-2.5">
                   <img
                     src={item.imageDataUrl}
                     alt={item.name}
                     draggable={false}
-                    className="max-h-full w-auto max-w-full object-contain"
+                    className="h-full w-full object-contain"
                   />
                 </div>
-                <div className="px-2.5 pb-3 pt-2 leading-normal">
-                  <div className="truncate text-base font-semibold leading-snug text-zinc-900">
-                    {item.name}
-                  </div>
-                  <div className="mt-0.5 text-sm leading-normal text-zinc-500">
+                <div className="px-2.5 pb-3 pt-1.5">
+                  <div className="truncate text-[11px] font-medium tracking-wide text-zinc-400">
                     {CATEGORY_TABS.find((t) => t.key === item.category)?.label}
                   </div>
+                  <div className="mt-0.5 truncate text-sm font-medium leading-snug text-zinc-900">
+                    {item.name}
+                  </div>
+                  {knownPriceYuan !== null ? (
+                    <div className="mt-1 text-sm font-bold tabular-nums text-zinc-900">
+                      ¥{knownPriceYuan}
+                    </div>
+                  ) : null}
                 </div>
               </div>
-            ))
+              );
+            })
           )}
         </div>
       </aside>
@@ -2593,20 +2621,48 @@ export function StudioWorkbench({
       <OutfitPosterModal
         open={showPosterModal}
         onClose={() => setShowPosterModal(false)}
+        userId={userId}
         personImageUrl={displayedStageUrl}
         defaultLookLabel={`LOOK ${String(Math.max(1, localTryOnRecords.length)).padStart(2, '0')}`}
-        items={(() => {
+        outfitKey={(() => {
           if (equippedList.length > 0) {
-            return equippedList.map(({ slot, item }) => {
-              const rawPrice = slotPrices[item.id];
-              const parsed = rawPrice !== undefined ? Number(rawPrice) : NaN;
-              return {
-                slotLabel: slot.short,
-                name: item.name,
-                priceYuan: Number.isFinite(parsed) && parsed > 0 ? parsed : null,
-                imageUrl: item.imageDataUrl,
-              };
-            });
+            return equippedList.map(({ slot, item }) => `${slot.key}:${item.id}`).join('|');
+          }
+          const savedSnap = currentLocalKey ? tryOnSnapshotMap[currentLocalKey] : undefined;
+          if (!savedSnap) return currentLocalKey ? `snap:${currentLocalKey}` : 'empty';
+          const snapKey = STUDIO_SLOTS.flatMap((slot) =>
+            savedSnap.slots[slot.key] ? [`${slot.key}:${savedSnap.slots[slot.key]!.id}`] : [],
+          ).join('|');
+          return snapKey || (currentLocalKey ? `snap:${currentLocalKey}` : 'empty');
+        })()}
+        items={(() => {
+          const resolveItemPrice = (
+            itemId: string,
+            priceMap: Record<string, string>,
+            skippedMap: Record<string, boolean>,
+          ): number | null => {
+            if (skippedMap[itemId]) return null;
+            const rawPrice = priceMap[itemId];
+            const parsed = rawPrice !== undefined ? Number(rawPrice) : NaN;
+            if (Number.isFinite(parsed) && parsed > 0) return parsed;
+            const linkedAnalysisId = itemId.startsWith('analysis-')
+              ? itemId.slice('analysis-'.length)
+              : garmentToAnalysisMap[itemId];
+            const linkedAnalysis = linkedAnalysisId
+              ? analyses.find((a) => a.id === linkedAnalysisId)
+              : undefined;
+            return typeof linkedAnalysis?.priceCny === 'number' && linkedAnalysis.priceCny > 0
+              ? linkedAnalysis.priceCny
+              : null;
+          };
+
+          if (equippedList.length > 0) {
+            return equippedList.map(({ slot, item }) => ({
+              slotLabel: slot.short,
+              name: item.name,
+              priceYuan: resolveItemPrice(item.id, slotPrices, skippedPriceIds),
+              imageUrl: item.imageDataUrl,
+            }));
           }
           const savedSnap = currentLocalKey ? tryOnSnapshotMap[currentLocalKey] : undefined;
           if (!savedSnap) return [];
@@ -2615,13 +2671,11 @@ export function StudioWorkbench({
             const snapItem = savedSnap.slots[slot.key];
             if (!snapItem) return [];
             const liveGarment = allGarments.find((g) => g.id === snapItem.id);
-            const rawPrice = savedSnap.prices[snapItem.id];
-            const parsed = rawPrice !== undefined ? Number(rawPrice) : NaN;
             return [
               {
                 slotLabel: slot.short,
                 name: liveGarment?.name ?? snapItem.name,
-                priceYuan: Number.isFinite(parsed) && parsed > 0 ? parsed : null,
+                priceYuan: resolveItemPrice(snapItem.id, savedSnap.prices, savedSnap.skipped),
                 imageUrl: liveGarment?.imageDataUrl ?? null,
               },
             ];

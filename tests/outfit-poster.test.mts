@@ -1,12 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  HERO_FACE_SAFE_ZONE,
   POSTER_HEIGHT,
   POSTER_THEMES,
   POSTER_THEME_LIST,
   POSTER_WIDTH,
+  buildPosterLayoutStorageKey,
   calculatePosterTotalCents,
+  clampPosterOffset,
   formatPosterPrice,
+  getDefaultPosterBoxes,
+  getRotatedBoundingBox,
+  normalizePosterLayoutState,
+  resolvePosterZOrder,
   truncateText,
 } from '../src/lib/outfit-poster.ts';
 
@@ -58,4 +65,83 @@ test('truncateText slices by code points so emoji are never split into broken su
   assert.equal(result, '法式连衣裙👗…');
   assert.ok(!/[\uD800-\uDBFF]$/.test(result.slice(0, -1)));
   assert.equal(truncateText(fakeCtx, '短名', 100), '短名');
+});
+
+function rectsOverlap(
+  a: { minX: number; minY: number; maxX: number; maxY: number },
+  b: { minX: number; minY: number; maxX: number; maxY: number },
+): boolean {
+  return a.minX < b.maxX && a.maxX > b.minX && a.minY < b.maxY && a.maxY > b.minY;
+}
+
+test('default Polaroid placements keep hero upper-third face safe zone unobstructed for 1..5 items', () => {
+  const safeZone = {
+    minX: HERO_FACE_SAFE_ZONE.x,
+    minY: HERO_FACE_SAFE_ZONE.y,
+    maxX: HERO_FACE_SAFE_ZONE.x + HERO_FACE_SAFE_ZONE.w,
+    maxY: HERO_FACE_SAFE_ZONE.y + HERO_FACE_SAFE_ZONE.h,
+  };
+
+  for (let count = 1; count <= 5; count += 1) {
+    const boxes = getDefaultPosterBoxes(count);
+    for (const box of boxes) {
+      if (box.id === 'person') continue;
+      const rotated = getRotatedBoundingBox(box);
+      assert.equal(
+        rectsOverlap(rotated, safeZone),
+        false,
+        `count=${count} element=${box.id} overlaps face safe zone: ${JSON.stringify(rotated)} vs ${JSON.stringify(safeZone)}`,
+      );
+    }
+  }
+});
+
+test('clampPosterOffset keeps dragged elements inside visible canvas bounds and resolvePosterZOrder puts brought-to-front last', () => {
+  const box = { x: 100, y: 500, w: 280, h: 320 };
+  const farLeft = clampPosterOffset(box, { dx: -5000, dy: -5000 });
+  assert.ok(box.x + farLeft.dx >= -box.w + 64);
+  assert.ok(box.y + farLeft.dy >= 80 - box.h + 64);
+
+  const farRight = clampPosterOffset(box, { dx: 5000, dy: 5000 });
+  assert.ok(box.x + farRight.dx <= POSTER_WIDTH - 64);
+  assert.ok(box.y + farRight.dy <= POSTER_HEIGHT - 64);
+
+  const nanSafe = clampPosterOffset(box, { dx: Number.NaN, dy: Number.POSITIVE_INFINITY });
+  assert.deepEqual(nanSafe, { dx: 0, dy: 0 });
+
+  const order = resolvePosterZOrder(
+    ['person', 'garment-0', 'note-0', 'total'],
+    ['unknown-id', 'note-0', 'person', 'note-0'],
+  );
+  assert.deepEqual(order, ['note-0', 'person', 'garment-0', 'total']);
+});
+
+test('poster layout storage keys isolate by userId and outfitKey and normalize corrupted JSON safely', () => {
+  const k1 = buildPosterLayoutStorageKey('user-a', 'top:1|bottom:2');
+  const k2 = buildPosterLayoutStorageKey('user-a', 'top:1|bottom:3');
+  const k3 = buildPosterLayoutStorageKey('user-b', 'top:1|bottom:2');
+
+  assert.ok(k1.startsWith('fitcheck:user-a:'));
+  assert.notEqual(k1, k2);
+  assert.notEqual(k1, k3);
+
+  assert.equal(normalizePosterLayoutState(null), null);
+  assert.equal(normalizePosterLayoutState('bad'), null);
+
+  const parsed = normalizePosterLayoutState({
+    offsets: {
+      'garment-0': { dx: 24.5, dy: -12 },
+      broken: { dx: 'nope', dy: 10 },
+      nanItem: { dx: Number.NaN, dy: 10 },
+    },
+    zOrder: ['person', 123, '', 'garment-0'],
+    locked: true,
+  });
+  assert.deepEqual(parsed, {
+    offsets: {
+      'garment-0': { dx: 24.5, dy: -12 },
+    },
+    zOrder: ['person', 'garment-0'],
+    locked: true,
+  });
 });
