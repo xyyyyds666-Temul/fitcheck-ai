@@ -1,8 +1,8 @@
 # FitCheck AI — Day 4 效果评测基线（BASELINE）
 
-- **记录日期**：2026-12-26
+- **记录日期**：2026-12-30
 - **引擎版本**：`fit-engine-v1`
-- **基线来源**：`feat/day4-fit-engine` 施工版（基于 `9e5f620`；提交后重跑将生成干净 commit SHA 记录，未提交运行自动带 `-dirty` 后缀）
+- **基线来源**：`main` 发布基线 `98a5142`（`v1.0.0` 文档同步前复测，结果与 Day 4 首版基线完全一致）
 - **评测集**：`evals/golden_set.jsonl`（共 25 条：20 条 `dev` 调优题 + 5 条 `holdout` 独立验收题；`holdout` 严禁参与调参或写入 prompt）
 - **隔离方式**：纯内存确定性调用，零上游付费 API、零连接 `dev.db`；结果归档至 `evals/results/`（已加入 `.gitignore`）。
 
