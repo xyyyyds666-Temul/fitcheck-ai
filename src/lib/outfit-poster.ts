@@ -338,10 +338,10 @@ export function getDefaultPosterBoxes(
         id: 'person',
         kind: 'person',
         label: '人物立绘',
-        x: 112,
-        y: 94,
-        w: 420,
-        h: 996,
+        x: 68,
+        y: 12,
+        w: 484,
+        h: 980,
         angle: 0,
       },
     ];
@@ -2065,6 +2065,62 @@ function drawKraftLookbookBackdrop(ctx: CanvasRenderingContext2D, width: number,
   ctx.restore();
 }
 
+export interface StickerDrawRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  visW: number;
+  visH: number;
+}
+
+/**
+ * Scales a padded die-cut sticker canvas according to its inner cropped source
+ * dimensions so transparent outline/shadow margins do not shrink the visible person.
+ * Coordinates are centered on (0, 0) within a box of size `boxW x boxH`.
+ */
+export function computePaddingCompensatedStickerRect(
+  sourceDims: { w: number; h: number },
+  stickerDims: { w: number; h: number },
+  boxW: number,
+  boxH: number,
+  alignBottom = true,
+): StickerDrawRect | null {
+  if (
+    !Number.isFinite(sourceDims.w) ||
+    !Number.isFinite(sourceDims.h) ||
+    !Number.isFinite(stickerDims.w) ||
+    !Number.isFinite(stickerDims.h) ||
+    !Number.isFinite(boxW) ||
+    !Number.isFinite(boxH) ||
+    sourceDims.w <= 0 ||
+    sourceDims.h <= 0 ||
+    stickerDims.w <= 0 ||
+    stickerDims.h <= 0 ||
+    boxW <= 0 ||
+    boxH <= 0
+  ) {
+    return null;
+  }
+
+  const scale = Math.min(boxW / sourceDims.w, boxH / sourceDims.h);
+  const visW = sourceDims.w * scale;
+  const visH = sourceDims.h * scale;
+  const padX = Math.max(0, (stickerDims.w - sourceDims.w) / 2);
+  const padY = Math.max(0, (stickerDims.h - sourceDims.h) / 2);
+  const visX = -visW / 2;
+  const visY = alignBottom ? boxH / 2 - visH : -visH / 2;
+
+  return {
+    x: visX - padX * scale,
+    y: visY - padY * scale,
+    w: stickerDims.w * scale,
+    h: stickerDims.h * scale,
+    visW,
+    visH,
+  };
+}
+
 function drawKraftLookbookPoster(input: PosterDrawInput) {
   const {
     ctx,
@@ -2124,7 +2180,22 @@ function drawKraftLookbookPoster(input: PosterDrawInput) {
         22,
         12,
       );
-      drawSourceContain(ctx, sticker, -personBox.w / 2, -personBox.h / 2, personBox.w, personBox.h, true);
+      const rect = computePaddingCompensatedStickerRect(
+        { w: sourceCanvas.width, h: sourceCanvas.height },
+        { w: sticker.width, h: sticker.height },
+        personBox.w,
+        personBox.h,
+        true,
+      );
+      if (rect) {
+        ctx.save();
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(sticker, rect.x, rect.y, rect.w, rect.h);
+        ctx.restore();
+      } else {
+        drawSourceContain(ctx, sticker, -personBox.w / 2, -personBox.h / 2, personBox.w, personBox.h, true);
+      }
     } else if (personImage) {
       ctx.save();
       ctx.shadowColor = 'rgba(42, 32, 22, 0.20)';
