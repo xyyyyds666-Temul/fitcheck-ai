@@ -97,11 +97,16 @@ export function Navbar({ user, initialDailyCredits = null }: NavbarProps) {
         {/* Row 1: Brand + (Desktop Nav) + Quota & Auth */}
         <div className="flex items-center justify-between gap-2 md:gap-3">
           <div className="flex min-w-0 items-center gap-6 lg:gap-8">
-            <Link href="/" className="flex shrink-0 items-center gap-2 text-zinc-900 sm:gap-3">
-              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#5c7da8] text-xs font-bold tracking-wider text-white shadow-xs sm:h-9 sm:w-9 sm:text-sm">
-                FC
-              </span>
-              <span className="text-base font-bold tracking-tight sm:text-xl">FitCheck AI</span>
+            <Link
+              href="/"
+              aria-label="FitCheck AI 首页"
+              className="flex shrink-0 items-center text-zinc-900"
+            >
+              <img
+                src="/images/fitcheck-lace-title.png"
+                alt="Fit Check"
+                className="h-9 w-auto select-none object-contain mix-blend-multiply sm:h-11"
+              />
             </Link>
 
             <nav

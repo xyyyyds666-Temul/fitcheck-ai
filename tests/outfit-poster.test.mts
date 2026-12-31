@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import {
   HERO_FACE_SAFE_ZONE,
@@ -10,6 +12,7 @@ import {
   buildPosterLayoutStorageKey,
   calculatePosterTotalCents,
   clampPosterOffset,
+  computePaddingCompensatedStickerRect,
   enforceBottomLayer,
   formatPosterPrice,
   getDefaultPosterBoxes,
@@ -299,4 +302,50 @@ test('normalizePosterLayoutState persists and clamps textOverrides while remaini
       'garment-2': 'A'.repeat(60),
     },
   });
+});
+
+test('kraft-lookbook person box spans the enlarged tall left editorial frame and stays bottom-locked', () => {
+  const boxes = getDefaultPosterBoxes(2, ['外套', '浅蓝色公主裙'], 'kraft-lookbook');
+  const person = boxes[0];
+  assert.ok(person);
+  assert.equal(person.id, 'person');
+  assert.ok(person.x >= 50 && person.x + person.w <= 560, `x range invalid: ${person.x}..${person.x + person.w}`);
+  assert.ok(person.y <= 20, `person.y should reach near top border: ${person.y}`);
+  assert.ok(person.w >= 460, `person.w should be enlarged: ${person.w}`);
+  assert.ok(person.h >= 960, `person.h should be tall: ${person.h}`);
+  assert.ok(person.y + person.h <= 1010, `person bottom should align near scalloped lace: ${person.y + person.h}`);
+});
+
+test('computePaddingCompensatedStickerRect scales visible cutout without shrinking from shadow padding', () => {
+  // Inner cutout is 400x800, padded sticker has 70px transparent shadow margin on each side (540x940)
+  const rect = computePaddingCompensatedStickerRect(
+    { w: 400, h: 800 },
+    { w: 540, h: 940 },
+    484,
+    980,
+    true,
+  );
+  assert.ok(rect);
+  // scale = min(484/400, 980/800) = 1.21 -> visible cutout fills full 484px width (not shrunk to 484 * 400/540 = 358px)
+  assert.ok(Math.abs(rect.visW - 484) < 0.01);
+  assert.ok(Math.abs(rect.visH - 968) < 0.01);
+  assert.ok(rect.w > rect.visW && rect.h > rect.visH);
+  // Bottom-aligned visible edge lands at +boxH/2 = 490
+  const padY = (940 - 800) / 2;
+  const scale = rect.visW / 400;
+  assert.ok(Math.abs(rect.y + padY * scale + rect.visH - 490) < 0.01);
+
+  assert.equal(computePaddingCompensatedStickerRect({ w: 0, h: 800 }, { w: 540, h: 940 }, 484, 980), null);
+  assert.equal(computePaddingCompensatedStickerRect({ w: 400, h: 800 }, { w: -1, h: 940 }, 484, 980), null);
+});
+
+test('public/images/fitcheck-lace-title.png exists and is a valid non-empty PNG', () => {
+  const filePath = path.join(process.cwd(), 'public', 'images', 'fitcheck-lace-title.png');
+  assert.ok(fs.existsSync(filePath), 'lace title image asset must exist');
+  const buf = fs.readFileSync(filePath);
+  assert.ok(buf.byteLength > 1024, 'lace title image must be non-empty');
+  assert.equal(buf[0], 0x89);
+  assert.equal(buf[1], 0x50);
+  assert.equal(buf[2], 0x4e);
+  assert.equal(buf[3], 0x47);
 });

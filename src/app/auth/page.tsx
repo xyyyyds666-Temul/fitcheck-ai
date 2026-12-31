@@ -78,8 +78,12 @@ export default function AuthPage() {
 
       {/* Left-aligned editorial branding + compact login/register form (nudged higher per Image 4) */}
       <div className="relative z-10 mx-auto flex min-h-[calc(100vh-112px)] max-w-6xl flex-col px-4 pb-8 pt-6 sm:px-10 sm:pb-10 sm:pt-7">
-        <div className="font-serif text-xl font-bold tracking-tight text-zinc-900">
-          FitCheck
+        <div className="inline-flex items-center">
+          <img
+            src="/images/fitcheck-lace-title.png"
+            alt="Fit Check"
+            className="h-14 w-auto max-w-[300px] select-none object-contain object-left mix-blend-multiply sm:h-16 sm:max-w-[340px]"
+          />
         </div>
 
         <div className="mt-6 w-full max-w-[400px] sm:mt-11">
