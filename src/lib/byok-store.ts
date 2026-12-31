@@ -131,7 +131,7 @@ export function saveUserByokKey(
     if (provider !== 'volcengine') {
       return {
         ok: false,
-        message: '试穿生图通道仅支持火山方舟（doubao-seedream-5-0-pro-260628），阿里云百炼仅用于识衣 OCR',
+        message: '试穿生图通道仅支持火山方舟（Seedream 系列），阿里云百炼仅用于识衣 OCR',
       };
     }
     next = {
@@ -228,8 +228,8 @@ export const API_ERROR_DIAGNOSIS_LIST: readonly ErrorDiagnosisItem[] = [
   {
     code: '400 / UNSUPPORTED_SLOT_FOR_PROVIDER',
     title: '百炼 aitryon 槽位限制',
-    reason: '阿里云百炼 aitryon-plus 暂不支持同时叠加「上装+外套」或「配饰」槽位。',
-    fix: '建议试穿通道优先使用火山方舟（doubao-seedream-5-0-pro-260628），或移除多余槽位后重试。',
+    reason: '阿里云百炼 aitryon / aitryon-plus 暂不支持同时叠加「上装+外套」或「配饰」槽位。',
+    fix: '建议试穿通道优先使用火山方舟（Seedream 系列，支持极速 Flash / 精修 Pro），或移除多余槽位后重试。',
   },
   {
     code: '503 / MISSING_TRYON_API_KEY',

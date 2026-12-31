@@ -45,7 +45,7 @@ export const TRYON_PROVIDER_KEY_GUIDES: Record<LiveTryOnProviderKind, TryOnProvi
     modelHint: 'doubao-seedream-5-0-pro-260628（极速模式支持 TRYON_VOLCENGINE_FAST_MODEL，如 doubao-seedream-5-0-flash-260915）',
     consoleUrl: 'https://console.volcengine.com/ark',
     stepsSummary:
-      '实名后在「模型广场」开通 Doubao-Seedream 5.0 Pro（小技巧：可直接问火山方舟网页里的 AI 助手「帮我开通 Seedream 模型」），再进入「API Key 管理 → 新建」，复制粘贴到本页下方输入框（仅存本机浏览器；如为站长部署服务端，则配在环境变量 TRYON_VOLCENGINE_API_KEY）。',
+      '实名后在「模型广场」开通 Doubao-Seedream 5.0 Pro（如使用极速试穿模式，请同时开通 Doubao-Seedream 5.0 Flash，如 doubao-seedream-5-0-flash-260915；小技巧：可直接问火山方舟网页里的 AI 助手「帮我开通 Seedream 模型」），再进入「API Key 管理 → 新建」，复制粘贴到本页下方输入框（仅存本机浏览器；如为站长部署服务端，则配在环境变量 TRYON_VOLCENGINE_API_KEY）。',
     priceNote: '按所选模型与分辨率计费（fast 极速 / quality 高清以火山方舟控制台实时报价为准，记得在费用中心充值防 429）',
   },
   dashscope: {
@@ -121,6 +121,18 @@ export function formatAccessoryTipIfNeeded(input: {
     return ACCESSORY_DETAIL_TIP;
   }
   return null;
+}
+
+/**
+ * Collision-resistant SHA-256 cache key for client-side try-on image compression caches.
+ * Avoids keeping multi-MB raw Data URLs as Map keys while preventing truncation collisions.
+ */
+export async function computeCompactDataUrlCacheKey(dataUrl: string): Promise<string> {
+  const encoded = new TextEncoder().encode(dataUrl);
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', encoded);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
 }
 
 export interface TryOnSignatureInput {

@@ -38,6 +38,7 @@ import {
   type TryOnSlotKey,
   type TryOnSpeedMode,
   type TryOnTimings,
+  computeCompactDataUrlCacheKey,
   formatTryOnModelLabel,
   formatTryOnTimingsTooltip,
   getTryOnProgressStage,
@@ -258,13 +259,6 @@ function getPrimaryEquippedItem(
   );
 }
 
-function buildCompactDataUrlCacheKey(raw: string): string {
-  const len = raw.length;
-  if (len <= 160) return `${len}:${raw}`;
-  const mid = Math.floor(len / 2);
-  return `${len}:${raw.slice(0, 48)}:${raw.slice(mid, mid + 48)}:${raw.slice(-48)}`;
-}
-
 export function StudioWorkbench({
   userId,
   initialDailyRemaining,
@@ -362,6 +356,7 @@ export function StudioWorkbench({
   equippedRef.current = equipped;
   const pendingRecallAnalysisIdRef = useRef<string | null>(initialAnalyses[0]?.id ?? null);
   const currentResultGarmentIdRef = useRef<string | null>(null);
+  const lastTryOnProviderLabelRef = useRef<string | null>(null);
   const tryOnReqSeqRef = useRef(0);
   const activeTryOnSeqRef = useRef<number | null>(null);
   const tryOnAbortControllerRef = useRef<AbortController | null>(null);
@@ -380,18 +375,23 @@ export function StudioWorkbench({
     compressedTryOnCacheRef.current.clear();
   }
 
-  async function getCompressedTryOnDataUrl(dataUrl: string): Promise<string> {
+  async function getCompressedTryOnDataUrl(
+    dataUrl: string,
+    requestEpoch: number,
+  ): Promise<string> {
     const cache = compressedTryOnCacheRef.current;
-    const cacheKey = buildCompactDataUrlCacheKey(dataUrl);
+    const cacheKey = await computeCompactDataUrlCacheKey(dataUrl);
+    if (requestEpoch !== compressedCacheEpochRef.current || destroyedRef.current) {
+      return dataUrl;
+    }
     const hit = cache.get(cacheKey);
     if (hit) {
       cache.delete(cacheKey);
       cache.set(cacheKey, hit);
       return hit;
     }
-    const cacheEpoch = compressedCacheEpochRef.current;
     const compressed = await compressImageDataUrlForTryOn(dataUrl);
-    if (cacheEpoch === compressedCacheEpochRef.current && !destroyedRef.current) {
+    if (requestEpoch === compressedCacheEpochRef.current && !destroyedRef.current) {
       if (cache.size >= 30) {
         const oldestKey = cache.keys().next().value;
         if (oldestKey !== undefined) cache.delete(oldestKey);
@@ -426,6 +426,7 @@ export function StudioWorkbench({
   function invalidateInFlightInteractions() {
     tryOnReqSeqRef.current += 1;
     activeTryOnSeqRef.current = null;
+    lastTryOnProviderLabelRef.current = null;
     tryOnAbortControllerRef.current?.abort();
     tryOnAbortControllerRef.current = null;
     analyzeReqSeqRef.current += 1;
@@ -442,6 +443,7 @@ export function StudioWorkbench({
   // Load saved exclusive model / photo from IndexedDB
   useEffect(() => {
     let cancelled = false;
+    lastTryOnProviderLabelRef.current = null;
     clearCompressedTryOnCache();
     setPlaceholderPreviewUrl(null);
     setGeneratingElapsedMs(0);
@@ -561,6 +563,7 @@ export function StudioWorkbench({
           if (msg.type === 'PRIVACY_TIER_CHANGED') {
             clearPosterCutoutCaches();
             clearCompressedTryOnCache();
+            lastTryOnProviderLabelRef.current = null;
             // Immediately invalidate in-flight requests so stale L3 results can never overwrite state after downgrade.
             tryOnReqSeqRef.current += 1;
             activeTryOnSeqRef.current = null;
@@ -603,6 +606,7 @@ export function StudioWorkbench({
           if (msg.type === 'ACCOUNT_DESTROYING' || msg.type === 'ACCOUNT_DESTROYED') {
             clearPosterCutoutCaches();
             clearCompressedTryOnCache();
+            lastTryOnProviderLabelRef.current = null;
             activeTryOnSeqRef.current = null;
             tryOnAbortControllerRef.current?.abort();
             tryOnAbortControllerRef.current = null;
@@ -1068,6 +1072,7 @@ export function StudioWorkbench({
   }
 
   async function handleGenerateTryOn() {
+    const requestEpoch = compressedCacheEpochRef.current;
     setErrorMessage(null);
     setErrorDiagnosis(null);
     setShowErrorModal(false);
@@ -1099,6 +1104,10 @@ export function StudioWorkbench({
         }
       } catch {
         confirmedRemaining = null;
+      }
+
+      if (destroyedRef.current || requestEpoch !== compressedCacheEpochRef.current) {
+        return;
       }
 
       if (confirmedRemaining === null) {
@@ -1158,6 +1167,7 @@ export function StudioWorkbench({
     setGeneratingElapsedMs(0);
     setLastTryOnElapsedMs(null);
     setLastTryOnTimings(null);
+    lastTryOnProviderLabelRef.current = null;
     setPlaceholderPreviewUrl(null);
     setIsGenerating(true);
 
@@ -1177,6 +1187,7 @@ export function StudioWorkbench({
         if (
           destroyedRef.current ||
           controller.signal.aborted ||
+          requestEpoch !== compressedCacheEpochRef.current ||
           activeTryOnSeqRef.current !== reqSeq ||
           reqSeq !== tryOnReqSeqRef.current
         ) {
@@ -1192,12 +1203,22 @@ export function StudioWorkbench({
       // Try-on input slimming: compress avatar + active slot images concurrently; never mutate state or IndexedDB originals.
       const slotKeys = ['top', 'bottom', 'outerwear', 'accessory'] as const;
       const [compressedAvatar, ...compressedSlotImages] = await Promise.all([
-        getCompressedTryOnDataUrl(avatarDataUrl),
+        getCompressedTryOnDataUrl(avatarDataUrl, requestEpoch),
         ...slotKeys.map((slotKey) => {
           const entry = apiSlots[slotKey];
-          return entry ? getCompressedTryOnDataUrl(entry.imageDataUrl) : Promise.resolve(null);
+          return entry
+            ? getCompressedTryOnDataUrl(entry.imageDataUrl, requestEpoch)
+            : Promise.resolve(null);
         }),
       ]);
+      if (
+        destroyedRef.current ||
+        controller.signal.aborted ||
+        requestEpoch !== compressedCacheEpochRef.current ||
+        reqSeq !== tryOnReqSeqRef.current
+      ) {
+        return;
+      }
       const compressedSlots: Record<TryOnSlotKey, { label: string; imageDataUrl: string } | null> = {
         top: null,
         bottom: null,
@@ -1262,6 +1283,11 @@ export function StudioWorkbench({
 
       setPlaceholderPreviewUrl(null);
       setResultImageUrl(data.resultImageDataUrl);
+      const resolvedProviderLabel = formatTryOnModelLabel(
+        data.provider ?? defaultTryOnProvider,
+        data.model,
+      );
+      lastTryOnProviderLabelRef.current = resolvedProviderLabel;
       setLastTryOnElapsedMs(typeof data.elapsedMs === 'number' ? data.elapsedMs : null);
       setLastTryOnTimings(data.timings ?? null);
       setShowOriginalAvatar(false);
@@ -1288,7 +1314,7 @@ export function StudioWorkbench({
         const saved = await saveLocalTryOnResult(userId, {
           signature: `studio-${Date.now()}`,
           blob,
-          providerLabel: formatTryOnModelLabel(data.provider ?? defaultTryOnProvider, data.model),
+          providerLabel: resolvedProviderLabel,
           usedByok: Boolean(effectiveByokKey),
           slotSummary: snapshotEquippedList.map((e) => e.item.name).join(' · ').slice(0, 60),
         });
@@ -1517,7 +1543,8 @@ export function StudioWorkbench({
           const saved = await saveLocalTryOnResult(userId, {
             signature: `studio-${Date.now()}`,
             blob,
-            providerLabel: defaultTryOnProvider,
+            providerLabel:
+              lastTryOnProviderLabelRef.current ?? formatTryOnModelLabel(defaultTryOnProvider),
             slotSummary: saveTitle.trim() || '试穿搭配',
           });
           if (destroyedRef.current) return;

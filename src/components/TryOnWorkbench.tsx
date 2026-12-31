@@ -36,6 +36,7 @@ import {
   type TryOnSlotKey,
   type TryOnSpeedMode,
   type TryOnTimings,
+  computeCompactDataUrlCacheKey,
   computeTryOnSignature,
   formatTryOnModelLabel,
   formatTryOnTimingsTooltip,
@@ -102,13 +103,6 @@ const EMPTY_SLOTS: Record<TryOnSlotKey, SlotStateItem | null> = {
   outerwear: null,
   accessory: null,
 };
-
-function buildCompactDataUrlCacheKey(raw: string): string {
-  const len = raw.length;
-  if (len <= 160) return `${len}:${raw}`;
-  const mid = Math.floor(len / 2);
-  return `${len}:${raw.slice(0, 48)}:${raw.slice(mid, mid + 48)}:${raw.slice(-48)}`;
-}
 
 export function TryOnWorkbench({
   userId,
@@ -247,18 +241,23 @@ export function TryOnWorkbench({
     compressedTryOnCacheRef.current.clear();
   }
 
-  async function getCompressedTryOnDataUrl(dataUrl: string): Promise<string> {
+  async function getCompressedTryOnDataUrl(
+    dataUrl: string,
+    requestEpoch: number,
+  ): Promise<string> {
     const cache = compressedTryOnCacheRef.current;
-    const cacheKey = buildCompactDataUrlCacheKey(dataUrl);
+    const cacheKey = await computeCompactDataUrlCacheKey(dataUrl);
+    if (requestEpoch !== compressedCacheEpochRef.current || destroyedRef.current) {
+      return dataUrl;
+    }
     const hit = cache.get(cacheKey);
     if (hit) {
       cache.delete(cacheKey);
       cache.set(cacheKey, hit);
       return hit;
     }
-    const cacheEpoch = compressedCacheEpochRef.current;
     const compressed = await compressImageDataUrlForTryOn(dataUrl);
-    if (cacheEpoch === compressedCacheEpochRef.current && !destroyedRef.current) {
+    if (requestEpoch === compressedCacheEpochRef.current && !destroyedRef.current) {
       if (cache.size >= 30) {
         const oldestKey = cache.keys().next().value;
         if (oldestKey !== undefined) cache.delete(oldestKey);
@@ -546,6 +545,9 @@ export function TryOnWorkbench({
     setHistoryItems((prev) => prev.filter((x) => x.key !== item.key));
     if (currentResultLocalKey === item.key) {
       setResultImageUrl(null);
+      setLastTryOnElapsedMs(null);
+      setLastTryOnTimings(null);
+      setBgDoneNotice(false);
       setCurrentResultLocalKey(null);
       setCurrentResultSignature(null);
       setCurrentResultDefaultTitle('');
@@ -882,6 +884,7 @@ export function TryOnWorkbench({
     byokApiKey?: string;
     byokProvider?: LiveTryOnProviderKind;
   }) {
+    const requestEpoch = compressedCacheEpochRef.current;
     setErrorMessage(null);
     setErrorDiagnosis(null);
     setShowErrorModal(false);
@@ -906,6 +909,9 @@ export function TryOnWorkbench({
       slots: slotsPayload,
       speedMode: requestedSpeedMode,
     });
+    if (destroyedRef.current || requestEpoch !== compressedCacheEpochRef.current) {
+      return;
+    }
 
     // Repeat generation for the exact same outfit + avatar base: read local cache, zero quota deduction.
     const cached = localResultCacheRef.current.get(signature);
@@ -953,7 +959,14 @@ export function TryOnWorkbench({
       }
 
       if (confirmedRemaining === null) {
+        if (destroyedRef.current || requestEpoch !== compressedCacheEpochRef.current) {
+          return;
+        }
         setErrorMessage('暂时无法确认今日免费试穿剩余额度，为避免误扣个人 API Key，已暂停本次提交，请稍后重试。');
+        return;
+      }
+
+      if (destroyedRef.current || requestEpoch !== compressedCacheEpochRef.current) {
         return;
       }
 
@@ -1002,6 +1015,7 @@ export function TryOnWorkbench({
         if (
           destroyedRef.current ||
           controller.signal.aborted ||
+          requestEpoch !== compressedCacheEpochRef.current ||
           activeTryOnSeqRef.current !== reqSeq ||
           reqSeq !== tryOnReqSeqRef.current
         ) {
@@ -1018,21 +1032,32 @@ export function TryOnWorkbench({
       const avatarCompressTask: Promise<string | null> =
         avatarSource === 'L1_PRESET'
           ? defaultTryOnProvider !== 'mock' || effectiveByokKey
-            ? rasterizePresetAvatarToPngDataUrl(presetAvatarId).then((r) =>
-                getCompressedTryOnDataUrl(r),
-              )
+            ? rasterizePresetAvatarToPngDataUrl(presetAvatarId).then((r) => {
+                if (destroyedRef.current || requestEpoch !== compressedCacheEpochRef.current) {
+                  return null;
+                }
+                return getCompressedTryOnDataUrl(r, requestEpoch);
+              })
             : Promise.resolve(null)
-          : getCompressedTryOnDataUrl(customAvatarDataUrl);
+          : getCompressedTryOnDataUrl(customAvatarDataUrl, requestEpoch);
 
       const [compressedAvatar, ...compressedSlotImages] = await Promise.all([
         avatarCompressTask,
         ...TRYON_SLOT_KEYS.map((slot) => {
           const entry = slotsPayload[slot];
           return entry?.imageDataUrl
-            ? getCompressedTryOnDataUrl(entry.imageDataUrl)
+            ? getCompressedTryOnDataUrl(entry.imageDataUrl, requestEpoch)
             : Promise.resolve(null);
         }),
       ]);
+      if (
+        destroyedRef.current ||
+        controller.signal.aborted ||
+        requestEpoch !== compressedCacheEpochRef.current ||
+        reqSeq !== tryOnReqSeqRef.current
+      ) {
+        return;
+      }
 
       const compressedSlotsPayload: Record<
         TryOnSlotKey,
