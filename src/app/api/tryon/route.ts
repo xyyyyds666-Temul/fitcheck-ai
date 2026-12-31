@@ -33,11 +33,10 @@ export async function POST(request: Request) {
     );
   }
 
-  const startedAt = Date.now();
   try {
     const result = await runTryOnForUser(auth.user.id, parsed.data);
     return NextResponse.json(
-      { ...result, elapsedMs: Math.max(0, Date.now() - startedAt) },
+      { ...result, timings: result.timings, elapsedMs: result.timings.totalMs },
       { status: 200, headers: NO_STORE_HEADERS },
     );
   } catch (err) {

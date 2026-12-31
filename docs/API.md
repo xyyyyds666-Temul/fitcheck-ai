@@ -262,6 +262,7 @@
       "outerwear": null,
       "accessory": null
     },
+    "speedMode": "fast | quality (可选，默认 fast 极速试穿；传 quality 切换高清精修)",
     "byokApiKey": "可选，当日免费额度用尽或自愿走个人百炼/火山 Key 时透传（仅当次内存转发绝不落库）",
     "byokProvider": "dashscope | volcengine (可选，需配对 byokApiKey)"
   }
@@ -277,16 +278,26 @@
     "ok": true,
     "resultImageDataUrl": "data:image/svg+xml;base64,... | data:image/png;base64,...",
     "provider": "mock | dashscope | volcengine",
-    "model": "fitcheck-mock-tryon-v1 | aitryon-plus | doubao-seedream-5-0-pro-260628",
+    "model": "fitcheck-mock-tryon-v1 | aitryon | aitryon-plus | doubao-seedream-5-0-pro-260628",
     "usedByok": false,
+    "speedMode": "fast | quality",
     "freeTryOnCreditsRemaining": 2,
     "dailyFreeTryOnLimit": 3,
     "dailyFreeResetTimezone": "Asia/Shanghai",
-    "accessoryTip": "全身视角下细小耳环/项链建议切半身特写展示（当含细小配饰时返回）"
+    "accessoryTip": "全身视角下细小耳环/项链建议切半身特写展示（当含细小配饰时返回）",
+    "elapsedMs": 12000,
+    "timings": {
+      "parseAndValidateMs": 3,
+      "quotaReserveMs": 24,
+      "upstreamSubmitMs": 0,
+      "upstreamInferMs": 11970,
+      "resultDecodeMs": 2,
+      "totalMs": 12000
+    }
   }
   ```
 - **常见错误码**：
-  - `400`：`UNEXPECTED_FIELD`、`INVALID_AVATAR_SOURCE`、`INVALID_PRESET_AVATAR`、`AVATAR_IMAGE_REQUIRED`、`NO_ACTIVE_SLOTS`、`INVALID_SLOT`、`INVALID_BYOK_KEY`、`INVALID_BYOK_PROVIDER`、`BYOK_KEY_REQUIRED_FOR_OVERRIDE`、各类图片校验错误；
+  - `400`：`UNEXPECTED_FIELD`、`INVALID_SPEED_MODE`、`INVALID_AVATAR_SOURCE`、`INVALID_PRESET_AVATAR`、`AVATAR_IMAGE_REQUIRED`、`NO_ACTIVE_SLOTS`、`INVALID_SLOT`、`INVALID_BYOK_KEY`、`INVALID_BYOK_PROVIDER`、`BYOK_KEY_REQUIRED_FOR_OVERRIDE`、各类图片校验错误；
   - `401`：`UNAUTHORIZED`、`UPSTREAM_AUTH_FAILED`；
   - `402`：`DAILY_FREE_TRYON_CREDITS_EXHAUSTED`；
   - `403`：CSRF 同源拒绝或 `ANALYSIS_FORBIDDEN`；

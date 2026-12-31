@@ -40,6 +40,8 @@ const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024; // 15 MB
 export const MAX_SOURCE_IMAGE_DIMENSION = 12000;
 export const MAX_SOURCE_IMAGE_PIXELS = 64_000_000; // 64 MP (accommodates 48MP/50MP smartphone photos while blocking bombs)
+export const TRYON_INPUT_MAX_DIMENSION = 896;
+export const TRYON_INPUT_JPEG_QUALITY = 0.82;
 
 function clamp(val: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, val));
@@ -171,6 +173,23 @@ export function scaleDimensionsToMax(
     width: Math.max(1, Math.round(safeW * ratio)),
     height: Math.max(1, Math.round(safeH * ratio)),
   };
+}
+
+/**
+ * Pure helper computing try-on input target dimensions capped at `maxDimension`
+ * (defaults to `TRYON_INPUT_MAX_DIMENSION = 896`), keeping aspect ratio intact.
+ */
+export function computeTryOnCompressedDimensions(
+  srcWidth: number,
+  srcHeight: number,
+  maxDimension = TRYON_INPUT_MAX_DIMENSION,
+): { width: number; height: number } {
+  const safeMax = clamp(
+    Number.isFinite(maxDimension) ? maxDimension : TRYON_INPUT_MAX_DIMENSION,
+    128,
+    MAX_SOURCE_IMAGE_DIMENSION,
+  );
+  return scaleDimensionsToMax(srcWidth, srcHeight, safeMax);
 }
 
 /**
@@ -665,7 +684,7 @@ export interface ProcessedGarmentScreenshot {
  */
 export async function processLocalGarmentScreenshot(
   file: Blob,
-  options: { maxDimension?: number; extractThumb?: boolean } = {},
+  options: { maxDimension?: number; extractThumb?: boolean; quality?: number } = {},
 ): Promise<ProcessedGarmentScreenshot> {
   if (typeof document === 'undefined') {
     throw new Error('本地商品截图压缩仅可在浏览器端执行');
@@ -697,12 +716,17 @@ export async function processLocalGarmentScreenshot(
       target.height,
     );
 
-    let previewBlob = await canvasToBlob(canvas, 'image/jpeg', 0.92);
+    const quality = clamp(
+      Number.isFinite(options.quality) ? (options.quality as number) : 0.92,
+      0.5,
+      0.95,
+    );
+    let previewBlob = await canvasToBlob(canvas, 'image/jpeg', quality);
     // Keep uploaded garment previews safely under the server-side 2 MB image hard limit.
     const MAX_UPLOAD_BLOB_BYTES = 1_900_000;
     for (const q of [0.82, 0.72, 0.62]) {
       if (previewBlob.size <= MAX_UPLOAD_BLOB_BYTES) break;
-      previewBlob = await canvasToBlob(canvas, 'image/jpeg', q);
+      previewBlob = await canvasToBlob(canvas, 'image/jpeg', Math.min(quality, q));
     }
     const dataUrl = await blobToDataUrl(previewBlob);
 
@@ -769,6 +793,76 @@ export async function processLocalWardrobeThumbnail(
     const blob = await canvasToBlob(canvas, 'image/jpeg', 0.9);
 
     return { blob, dominantColor };
+  } finally {
+    decoded.cleanup();
+  }
+}
+
+const RASTER_IMAGE_DATA_URL_RE = /^data:image\/(?:jpeg|jpg|png|webp);base64,/i;
+
+/**
+ * Slims a raster image Data URL purely for try-on API requests in the browser.
+ * Does NOT mutate or degrade stored IndexedDB originals or OCR/size-chart screenshots.
+ * Safely falls back to returning `dataUrl` unchanged on non-browser environments,
+ * non-raster inputs, decoding failures, or when re-encoding would inflate a small image.
+ */
+export async function compressImageDataUrlForTryOn(
+  dataUrl: string,
+  options?: { maxDimension?: number; quality?: number },
+): Promise<string> {
+  if (typeof document === 'undefined') {
+    return dataUrl;
+  }
+  if (typeof dataUrl !== 'string' || !RASTER_IMAGE_DATA_URL_RE.test(dataUrl)) {
+    return dataUrl;
+  }
+
+  let decoded: { source: CanvasImageSource; width: number; height: number; cleanup: () => void };
+  try {
+    const response = await fetch(dataUrl);
+    if (!response.ok) return dataUrl;
+    const blob = await response.blob();
+    decoded = await decodeImageInBrowser(blob);
+  } catch {
+    return dataUrl;
+  }
+
+  try {
+    const target = computeTryOnCompressedDimensions(
+      decoded.width,
+      decoded.height,
+      options?.maxDimension ?? TRYON_INPUT_MAX_DIMENSION,
+    );
+    const canvas = document.createElement('canvas');
+    canvas.width = target.width;
+    canvas.height = target.height;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      return dataUrl;
+    }
+
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, target.width, target.height);
+    ctx.drawImage(decoded.source, 0, 0, target.width, target.height);
+
+    const quality = clamp(
+      Number.isFinite(options?.quality) ? (options?.quality as number) : TRYON_INPUT_JPEG_QUALITY,
+      0.5,
+      0.95,
+    );
+    const blob = await canvasToBlob(canvas, 'image/jpeg', quality);
+    const compressedDataUrl = await blobToDataUrl(blob);
+
+    const wasDownscaled = target.width < decoded.width || target.height < decoded.height;
+    if (wasDownscaled || compressedDataUrl.length < dataUrl.length) {
+      return compressedDataUrl;
+    }
+    return dataUrl;
+  } catch {
+    return dataUrl;
   } finally {
     decoded.cleanup();
   }

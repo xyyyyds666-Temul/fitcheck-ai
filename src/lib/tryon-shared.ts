@@ -1,6 +1,16 @@
 export type TryOnAvatarSource = 'L1_PRESET' | 'L2_BLUR_FACE' | 'L3_FULL_LOCAL';
 export type TryOnSlotKey = 'top' | 'bottom' | 'outerwear' | 'accessory';
 export type LiveTryOnProviderKind = 'dashscope' | 'volcengine';
+export type TryOnSpeedMode = 'fast' | 'quality';
+
+export interface TryOnTimings {
+  parseAndValidateMs: number;
+  quotaReserveMs: number;
+  upstreamSubmitMs: number;
+  upstreamInferMs: number;
+  resultDecodeMs: number;
+  totalMs: number;
+}
 
 export const TRYON_SLOT_KEYS: readonly TryOnSlotKey[] = [
   'top',
@@ -72,6 +82,7 @@ export interface TryOnSignatureInput {
       { label?: string | null; imageDataUrl?: string | null; analysisId?: string | null } | null
     >
   >;
+  speedMode?: TryOnSpeedMode;
 }
 
 /**
@@ -90,13 +101,23 @@ export async function computeTryOnSignature(input: TryOnSignatureInput): Promise
     };
   }).filter((x): x is NonNullable<typeof x> => Boolean(x));
 
-  const canonical = JSON.stringify({
+  const payload: {
+    avatarSource: TryOnAvatarSource;
+    presetAvatarId: string;
+    avatarImageDataUrl: string;
+    slots: typeof canonicalSlots;
+    speedMode?: TryOnSpeedMode;
+  } = {
     avatarSource: input.avatarSource,
     presetAvatarId: input.avatarSource === 'L1_PRESET' ? (input.presetAvatarId ?? '') : '',
     avatarImageDataUrl:
       input.avatarSource === 'L1_PRESET' ? '' : (input.avatarImageDataUrl ?? ''),
     slots: canonicalSlots,
-  });
+  };
+  if (input.speedMode !== undefined) {
+    payload.speedMode = input.speedMode;
+  }
+  const canonical = JSON.stringify(payload);
 
   const encoded = new TextEncoder().encode(canonical);
   const digest = await globalThis.crypto.subtle.digest('SHA-256', encoded);

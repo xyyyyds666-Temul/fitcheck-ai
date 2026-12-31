@@ -315,6 +315,7 @@ export async function POST(request: Request) {
         image: validatedPhoto.canonicalDataUrl,
         size: resolveVolcengineImageSize(),
         response_format: 'b64_json',
+        watermark: false,
       }),
       signal: controller.signal,
     });

@@ -26,6 +26,8 @@ import {
   TRYON_SLOT_KEYS,
   type TryOnAvatarSource,
   type TryOnSlotKey,
+  type TryOnSpeedMode,
+  type TryOnTimings,
   formatAccessoryTipIfNeeded,
 } from './tryon-shared';
 
@@ -34,6 +36,7 @@ const ALLOWED_TRYON_KEYS = new Set([
   'presetAvatarId',
   'avatarImageDataUrl',
   'slots',
+  'speedMode',
   'byokApiKey',
   'byokProvider',
 ]);
@@ -46,10 +49,12 @@ export interface TryOnResultPayload {
   provider: TryOnProviderKind;
   model: string;
   usedByok: boolean;
+  speedMode: TryOnSpeedMode;
   freeTryOnCreditsRemaining: number;
   dailyFreeTryOnLimit: number;
   dailyFreeResetTimezone: typeof DAILY_FREE_RESET_TIMEZONE;
   accessoryTip: string | null;
+  timings: TryOnTimings;
 }
 
 export interface RunTryOnOptions {
@@ -212,8 +217,9 @@ export async function runTryOnForUser(
   rawPayload: unknown,
   options: RunTryOnOptions = {},
 ): Promise<TryOnResultPayload> {
+  const startMs = Date.now();
   const db = options.db ?? getPrismaClient();
-  const nowMs = options.nowMs ?? Date.now();
+  const nowMs = options.nowMs ?? startMs;
   const nowIso = new Date(nowMs).toISOString();
   const dayKey = formatShanghaiDayKey(nowMs);
 
@@ -224,6 +230,20 @@ export async function runTryOnForUser(
   }
   const payload = rawPayload as Record<string, unknown>;
   assertAllowedKeys(payload, ALLOWED_TRYON_KEYS, '试穿请求');
+
+  let speedMode: TryOnSpeedMode = 'fast';
+  const rawSpeedMode = payload.speedMode;
+  if (rawSpeedMode !== undefined && rawSpeedMode !== null && rawSpeedMode !== '') {
+    if (rawSpeedMode !== 'fast' && rawSpeedMode !== 'quality') {
+      throw new TryOnProviderError(
+        'INVALID_SPEED_MODE',
+        '试穿模式仅支持 fast（极速试穿）或 quality（高清精修）。',
+        400,
+        { isClearlyUnbilled: true },
+      );
+    }
+    speedMode = rawSpeedMode;
+  }
 
   const avatarSource = payload.avatarSource;
   if (
@@ -410,10 +430,14 @@ export async function runTryOnForUser(
   const confirmedKey = `tryon:confirmed:${dayKey}`;
   const uncertainKey = `tryon:uncertain:${dayKey}`;
 
+  const parseAndValidateMs = Math.max(0, Math.round(Date.now() - startMs));
+  let quotaReserveMs = 0;
+
   let reservedUserSlot = false;
   let reservedGlobalSlot = false;
 
   try {
+    const quotaReserveStartMs = Date.now();
     if (!usingByok) {
       reservedUserSlot = await tryAcquireAtomicCounterSlot(db, userScopeKey, dailyLimit, nowIso);
       if (!reservedUserSlot) {
@@ -440,6 +464,7 @@ export async function runTryOnForUser(
         }
       }
     }
+    quotaReserveMs = Math.max(0, Math.round(Date.now() - quotaReserveStartMs));
 
     const generated = await generateTryOnWithProvider({
       avatarSource: avatarSource as TryOnAvatarSource,
@@ -448,6 +473,7 @@ export async function runTryOnForUser(
       activeSlots,
       provider: effectiveProvider,
       byokApiKey,
+      speedMode,
       fetchImpl: options.fetchImpl,
       timeoutMs: options.timeoutMs,
       pollIntervalMs: options.pollIntervalMs,
@@ -465,6 +491,7 @@ export async function runTryOnForUser(
       userRow?.email ?? null,
     );
     const accessorySlot = activeSlots.find((s) => s.slot === 'accessory');
+    const totalMs = Math.max(0, Math.round(Date.now() - startMs));
 
     return {
       ok: true,
@@ -472,6 +499,7 @@ export async function runTryOnForUser(
       provider: generated.provider,
       model: generated.model,
       usedByok: generated.usedByok,
+      speedMode: generated.speedMode,
       freeTryOnCreditsRemaining: updatedUsage.remaining,
       dailyFreeTryOnLimit: updatedUsage.limit,
       dailyFreeResetTimezone: DAILY_FREE_RESET_TIMEZONE,
@@ -479,6 +507,14 @@ export async function runTryOnForUser(
         hasAccessorySlot: Boolean(accessorySlot),
         accessoryLabel: accessorySlot?.label,
       }),
+      timings: {
+        parseAndValidateMs,
+        quotaReserveMs,
+        upstreamSubmitMs: generated.timings.upstreamSubmitMs,
+        upstreamInferMs: generated.timings.upstreamInferMs,
+        resultDecodeMs: generated.timings.resultDecodeMs,
+        totalMs,
+      },
     };
   } catch (err) {
     const isUnbilled = err instanceof TryOnProviderError ? err.isClearlyUnbilled : false;
