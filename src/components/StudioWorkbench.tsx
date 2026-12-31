@@ -24,15 +24,25 @@ import {
   saveLocalTryOnResult,
 } from '@/lib/idb-media';
 import {
+  compressImageDataUrlForTryOn,
   processLocalAvatarImage,
   processLocalGarmentScreenshot,
   processLocalWardrobeThumbnail,
 } from '@/lib/image-privacy';
+import { renderLocalFallbackPreviewDataUrl } from '@/lib/local-tryon-preview';
 import { clearPosterCutoutCaches } from '@/lib/poster-cutout';
 import { PLATFORM_TAG_OPTIONS, type SerializedTryOnLook } from '@/lib/looks-shared';
 import type { SerializedWardrobeItem } from '@/lib/profile-shared';
 import type { TryOnProviderKind, VlmProviderKind } from '@/lib/quota';
-import type { TryOnSlotKey } from '@/lib/tryon-shared';
+import {
+  type TryOnSlotKey,
+  type TryOnSpeedMode,
+  type TryOnTimings,
+  computeCompactDataUrlCacheKey,
+  formatTryOnModelLabel,
+  formatTryOnTimingsTooltip,
+  getTryOnProgressStage,
+} from '@/lib/tryon-shared';
 
 export type StudioCategoryTab = 'all' | 'daily' | 'top' | 'bottom' | 'outerwear' | 'shoes' | 'accessory';
 export type StudioSlotKey = 'top' | 'outerwear' | 'bottom' | 'shoes' | 'accessory';
@@ -283,7 +293,11 @@ export function StudioWorkbench({
   const [resultImageUrl, setResultImageUrl] = useState<string | null>(null);
   const [showOriginalAvatar, setShowOriginalAvatar] = useState(false);
   const [currentLocalKey, setCurrentLocalKey] = useState<string | null>(null);
+  const [speedMode, setSpeedMode] = useState<TryOnSpeedMode>('fast');
   const [isGenerating, setIsGenerating] = useState(false);
+  const [generatingElapsedMs, setGeneratingElapsedMs] = useState(0);
+  const [placeholderPreviewUrl, setPlaceholderPreviewUrl] = useState<string | null>(null);
+  const [bgDoneNotice, setBgDoneNotice] = useState(false);
   const [dailyRemaining, setDailyRemaining] = useState(initialDailyRemaining);
 
   // Save to PK modal
@@ -333,13 +347,21 @@ export function StudioWorkbench({
   const [showErrorModal, setShowErrorModal] = useState(false);
   const [byokNotice, setByokNotice] = useState<string | null>(null);
   const [lastTryOnElapsedMs, setLastTryOnElapsedMs] = useState<number | null>(null);
+  const [lastTryOnTimings, setLastTryOnTimings] = useState<TryOnTimings | null>(null);
 
+  const mobilePanelRef = useRef<'wardrobe' | 'stage' | 'report'>('stage');
+  mobilePanelRef.current = mobilePanel;
   const userOverrodeAvatarRef = useRef(false);
   const equippedRef = useRef<Partial<Record<StudioSlotKey, LibraryGarment>>>({});
   equippedRef.current = equipped;
   const pendingRecallAnalysisIdRef = useRef<string | null>(initialAnalyses[0]?.id ?? null);
   const currentResultGarmentIdRef = useRef<string | null>(null);
+  const lastTryOnProviderLabelRef = useRef<string | null>(null);
   const tryOnReqSeqRef = useRef(0);
+  const activeTryOnSeqRef = useRef<number | null>(null);
+  const tryOnAbortControllerRef = useRef<AbortController | null>(null);
+  const compressedTryOnCacheRef = useRef<Map<string, string>>(new Map());
+  const compressedCacheEpochRef = useRef(0);
   const analyzeReqSeqRef = useRef(0);
   const dropFileSeqRef = useRef(0);
   const destroyedRef = useRef(false);
@@ -348,17 +370,86 @@ export function StudioWorkbench({
   const analysesRef = useRef<SerializedGarmentAnalysis[]>(initialAnalyses);
   analysesRef.current = analyses;
 
+  function clearCompressedTryOnCache() {
+    compressedCacheEpochRef.current += 1;
+    compressedTryOnCacheRef.current.clear();
+  }
+
+  async function getCompressedTryOnDataUrl(
+    dataUrl: string,
+    requestEpoch: number,
+  ): Promise<string> {
+    const cache = compressedTryOnCacheRef.current;
+    const cacheKey = await computeCompactDataUrlCacheKey(dataUrl);
+    if (requestEpoch !== compressedCacheEpochRef.current || destroyedRef.current) {
+      return dataUrl;
+    }
+    const hit = cache.get(cacheKey);
+    if (hit) {
+      cache.delete(cacheKey);
+      cache.set(cacheKey, hit);
+      return hit;
+    }
+    const compressed = await compressImageDataUrlForTryOn(dataUrl);
+    if (requestEpoch === compressedCacheEpochRef.current && !destroyedRef.current) {
+      if (cache.size >= 30) {
+        const oldestKey = cache.keys().next().value;
+        if (oldestKey !== undefined) cache.delete(oldestKey);
+      }
+      cache.set(cacheKey, compressed);
+    }
+    return compressed;
+  }
+
+  // Live 100ms elapsed timer strictly while generating; always cleared on finish/abort/unmount.
+  useEffect(() => {
+    if (!isGenerating) {
+      return;
+    }
+    const startedAt = Date.now();
+    setGeneratingElapsedMs(0);
+    const id = window.setInterval(() => {
+      setGeneratingElapsedMs(Date.now() - startedAt);
+    }, 100);
+    return () => {
+      window.clearInterval(id);
+    };
+  }, [isGenerating]);
+
+  // Clear background completion badge when user jumps back to the stage panel.
+  useEffect(() => {
+    if (mobilePanel === 'stage' && bgDoneNotice) {
+      setBgDoneNotice(false);
+    }
+  }, [mobilePanel, bgDoneNotice]);
+
   function invalidateInFlightInteractions() {
     tryOnReqSeqRef.current += 1;
+    activeTryOnSeqRef.current = null;
+    lastTryOnProviderLabelRef.current = null;
+    tryOnAbortControllerRef.current?.abort();
+    tryOnAbortControllerRef.current = null;
     analyzeReqSeqRef.current += 1;
     dropFileSeqRef.current += 1;
     setIsGenerating(false);
+    setGeneratingElapsedMs(0);
+    setPlaceholderPreviewUrl(null);
+    setLastTryOnElapsedMs(null);
+    setLastTryOnTimings(null);
+    setBgDoneNotice(false);
     setAnalyzing(false);
   }
 
   // Load saved exclusive model / photo from IndexedDB
   useEffect(() => {
     let cancelled = false;
+    lastTryOnProviderLabelRef.current = null;
+    clearCompressedTryOnCache();
+    setPlaceholderPreviewUrl(null);
+    setGeneratingElapsedMs(0);
+    setLastTryOnElapsedMs(null);
+    setLastTryOnTimings(null);
+    setBgDoneNotice(false);
     const loadAvatar = () => {
       void reconcileLocalAvatarWithPrivacyMode(userId, 'L3_FULL_LOCAL')
         .then(async ({ storedAvatar }) => {
@@ -471,11 +562,21 @@ export function StudioWorkbench({
           if (!msg || msg.userId !== userId) return;
           if (msg.type === 'PRIVACY_TIER_CHANGED') {
             clearPosterCutoutCaches();
+            clearCompressedTryOnCache();
+            lastTryOnProviderLabelRef.current = null;
             // Immediately invalidate in-flight requests so stale L3 results can never overwrite state after downgrade.
             tryOnReqSeqRef.current += 1;
+            activeTryOnSeqRef.current = null;
+            tryOnAbortControllerRef.current?.abort();
+            tryOnAbortControllerRef.current = null;
             analyzeReqSeqRef.current += 1;
             dropFileSeqRef.current += 1;
             setIsGenerating(false);
+            setGeneratingElapsedMs(0);
+            setPlaceholderPreviewUrl(null);
+            setLastTryOnElapsedMs(null);
+            setLastTryOnTimings(null);
+            setBgDoneNotice(false);
             setAnalyzing(false);
             if (msg.privacyMode !== 'L3_FULL_LOCAL') {
               userOverrodeAvatarRef.current = false;
@@ -504,6 +605,16 @@ export function StudioWorkbench({
           }
           if (msg.type === 'ACCOUNT_DESTROYING' || msg.type === 'ACCOUNT_DESTROYED') {
             clearPosterCutoutCaches();
+            clearCompressedTryOnCache();
+            lastTryOnProviderLabelRef.current = null;
+            activeTryOnSeqRef.current = null;
+            tryOnAbortControllerRef.current?.abort();
+            tryOnAbortControllerRef.current = null;
+            setPlaceholderPreviewUrl(null);
+            setGeneratingElapsedMs(0);
+            setLastTryOnElapsedMs(null);
+            setLastTryOnTimings(null);
+            setBgDoneNotice(false);
           }
           if (msg.type === 'ACCOUNT_DESTROYED') {
             destroyedRef.current = true;
@@ -551,6 +662,8 @@ export function StudioWorkbench({
 
     return () => {
       cancelled = true;
+      tryOnAbortControllerRef.current?.abort();
+      tryOnAbortControllerRef.current = null;
       window.removeEventListener('fitcheck:avatar-updated', onUpdated);
       channel?.close();
     };
@@ -959,6 +1072,7 @@ export function StudioWorkbench({
   }
 
   async function handleGenerateTryOn() {
+    const requestEpoch = compressedCacheEpochRef.current;
     setErrorMessage(null);
     setErrorDiagnosis(null);
     setShowErrorModal(false);
@@ -990,6 +1104,10 @@ export function StudioWorkbench({
         }
       } catch {
         confirmedRemaining = null;
+      }
+
+      if (destroyedRef.current || requestEpoch !== compressedCacheEpochRef.current) {
+        return;
       }
 
       if (confirmedRemaining === null) {
@@ -1037,29 +1155,112 @@ export function StudioWorkbench({
     }
 
     const reqSeq = ++tryOnReqSeqRef.current;
+    activeTryOnSeqRef.current = reqSeq;
+    tryOnAbortControllerRef.current?.abort();
+    const controller = new AbortController();
+    tryOnAbortControllerRef.current = controller;
     const primaryAtRequest = getPrimaryEquippedItem(equipped);
     const snapshotEquippedList = [...equippedList];
+    const requestedSpeedMode = speedMode;
 
+    setBgDoneNotice(false);
+    setGeneratingElapsedMs(0);
+    setLastTryOnElapsedMs(null);
+    setLastTryOnTimings(null);
+    lastTryOnProviderLabelRef.current = null;
+    setPlaceholderPreviewUrl(null);
     setIsGenerating(true);
+
+    // Kick off instant local Canvas composition preview (zero network cost, zero quota cost).
+    void renderLocalFallbackPreviewDataUrl({
+      avatarSource: 'L3_FULL_LOCAL',
+      presetAvatarId: 'female-standard-m',
+      avatarImageDataUrl: avatarDataUrl,
+      activeSlots: snapshotEquippedList.map(({ slot, item }) => ({
+        slot: mapStudioSlotToApiSlot(slot.key),
+        label: item.name,
+        imageDataUrl: item.imageDataUrl,
+      })),
+      variant: 'generating_placeholder',
+    })
+      .then((previewUrl) => {
+        if (
+          destroyedRef.current ||
+          controller.signal.aborted ||
+          requestEpoch !== compressedCacheEpochRef.current ||
+          activeTryOnSeqRef.current !== reqSeq ||
+          reqSeq !== tryOnReqSeqRef.current
+        ) {
+          return;
+        }
+        setPlaceholderPreviewUrl(previewUrl);
+      })
+      .catch(() => {
+        // Non-fatal: continue with current stage image + progress overlay.
+      });
+
     try {
+      // Try-on input slimming: compress avatar + active slot images concurrently; never mutate state or IndexedDB originals.
+      const slotKeys = ['top', 'bottom', 'outerwear', 'accessory'] as const;
+      const [compressedAvatar, ...compressedSlotImages] = await Promise.all([
+        getCompressedTryOnDataUrl(avatarDataUrl, requestEpoch),
+        ...slotKeys.map((slotKey) => {
+          const entry = apiSlots[slotKey];
+          return entry
+            ? getCompressedTryOnDataUrl(entry.imageDataUrl, requestEpoch)
+            : Promise.resolve(null);
+        }),
+      ]);
+      if (
+        destroyedRef.current ||
+        controller.signal.aborted ||
+        requestEpoch !== compressedCacheEpochRef.current ||
+        reqSeq !== tryOnReqSeqRef.current
+      ) {
+        return;
+      }
+      const compressedSlots: Record<TryOnSlotKey, { label: string; imageDataUrl: string } | null> = {
+        top: null,
+        bottom: null,
+        outerwear: null,
+        accessory: null,
+      };
+      slotKeys.forEach((slotKey, idx) => {
+        const entry = apiSlots[slotKey];
+        const compressedImg = compressedSlotImages[idx];
+        if (!entry || !compressedImg) return;
+        compressedSlots[slotKey] = {
+          label: entry.label,
+          imageDataUrl: compressedImg,
+        };
+      });
+      if (destroyedRef.current || controller.signal.aborted || reqSeq !== tryOnReqSeqRef.current) {
+        return;
+      }
+
       const res = await fetch('/api/tryon', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           avatarSource: 'L3_FULL_LOCAL',
-          avatarImageDataUrl: avatarDataUrl,
-          slots: apiSlots,
+          avatarImageDataUrl: compressedAvatar,
+          slots: compressedSlots,
+          speedMode: requestedSpeedMode,
           ...(effectiveByokKey
             ? { byokApiKey: effectiveByokKey, byokProvider: effectiveByokProvider }
             : {}),
         }),
+        signal: controller.signal,
       });
       const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
         error?: string;
         message?: string;
         resultImageDataUrl?: string;
+        provider?: TryOnProviderKind;
+        model?: string;
         elapsedMs?: number;
+        timings?: TryOnTimings;
         freeTryOnCreditsRemaining?: number;
       };
 
@@ -1067,11 +1268,12 @@ export function StudioWorkbench({
         updateDailyRemaining(data.freeTryOnCreditsRemaining);
       }
 
-      if (destroyedRef.current || reqSeq !== tryOnReqSeqRef.current) {
+      if (destroyedRef.current || controller.signal.aborted || reqSeq !== tryOnReqSeqRef.current) {
         return;
       }
 
       if (!res.ok || !data.ok || !data.resultImageDataUrl) {
+        setPlaceholderPreviewUrl(null);
         showDiagnosisError(
           data.message ?? '试穿生成失败，请稍后重试。',
           diagnoseTryOnError(data.error, res.status),
@@ -1079,10 +1281,20 @@ export function StudioWorkbench({
         return;
       }
 
+      setPlaceholderPreviewUrl(null);
       setResultImageUrl(data.resultImageDataUrl);
+      const resolvedProviderLabel = formatTryOnModelLabel(
+        data.provider ?? defaultTryOnProvider,
+        data.model,
+      );
+      lastTryOnProviderLabelRef.current = resolvedProviderLabel;
       setLastTryOnElapsedMs(typeof data.elapsedMs === 'number' ? data.elapsedMs : null);
+      setLastTryOnTimings(data.timings ?? null);
       setShowOriginalAvatar(false);
       currentResultGarmentIdRef.current = primaryAtRequest?.id ?? null;
+      if (mobilePanelRef.current !== 'stage') {
+        setBgDoneNotice(true);
+      }
 
       // Read latest analysis binding in case analyze finished for the same garment while try-on was in flight.
       const latestCandidate = primaryAtRequest
@@ -1102,7 +1314,7 @@ export function StudioWorkbench({
         const saved = await saveLocalTryOnResult(userId, {
           signature: `studio-${Date.now()}`,
           blob,
-          providerLabel: defaultTryOnProvider,
+          providerLabel: resolvedProviderLabel,
           usedByok: Boolean(effectiveByokKey),
           slotSummary: snapshotEquippedList.map((e) => e.item.name).join(' · ').slice(0, 60),
         });
@@ -1157,12 +1369,26 @@ export function StudioWorkbench({
       } catch {
         setCurrentLocalKey(null);
       }
-    } catch {
+    } catch (err) {
+      if (
+        (err instanceof DOMException && err.name === 'AbortError') ||
+        controller.signal.aborted
+      ) {
+        return;
+      }
       if (reqSeq === tryOnReqSeqRef.current) {
+        setPlaceholderPreviewUrl(null);
         showDiagnosisError('网络异常，试穿生成未完成，请稍后重试。', diagnoseTryOnError('UPSTREAM_NETWORK_ERROR', 502));
       }
     } finally {
+      if (activeTryOnSeqRef.current === reqSeq) {
+        activeTryOnSeqRef.current = null;
+      }
+      if (tryOnAbortControllerRef.current === controller) {
+        tryOnAbortControllerRef.current = null;
+      }
       if (reqSeq === tryOnReqSeqRef.current) {
+        setPlaceholderPreviewUrl(null);
         setIsGenerating(false);
       }
     }
@@ -1317,7 +1543,8 @@ export function StudioWorkbench({
           const saved = await saveLocalTryOnResult(userId, {
             signature: `studio-${Date.now()}`,
             blob,
-            providerLabel: defaultTryOnProvider,
+            providerLabel:
+              lastTryOnProviderLabelRef.current ?? formatTryOnModelLabel(defaultTryOnProvider),
             slotSummary: saveTitle.trim() || '试穿搭配',
           });
           if (destroyedRef.current) return;
@@ -1522,6 +1749,31 @@ export function StudioWorkbench({
           );
         })}
       </div>
+
+      {/* Non-blocking background generation floating pill */}
+      {isGenerating ? (
+        <button
+          type="button"
+          onClick={() => setMobilePanel('stage')}
+          className="fixed bottom-4 right-4 z-40 flex items-center gap-2 rounded-full border border-[#c9d7ea] bg-zinc-900/90 px-4 py-2 text-xs font-semibold text-white shadow-lg backdrop-blur-xs transition hover:bg-zinc-800"
+        >
+          <span className="h-2 w-2 animate-pulse rounded-full bg-amber-400" aria-hidden="true" />
+          <span className="tabular-nums">
+            试穿渲染中 · {(generatingElapsedMs / 1000).toFixed(1)}s
+          </span>
+        </button>
+      ) : bgDoneNotice && mobilePanel !== 'stage' ? (
+        <button
+          type="button"
+          onClick={() => {
+            setBgDoneNotice(false);
+            setMobilePanel('stage');
+          }}
+          className="fixed bottom-4 right-4 z-40 flex items-center gap-2 rounded-full border border-emerald-300 bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-lg transition hover:bg-emerald-700"
+        >
+          <span>试穿图已生成 · 点击查看 →</span>
+        </button>
+      ) : null}
 
       {/* ==================== LEFT COLUMN: 单品库 ==================== */}
       <aside
@@ -1856,13 +2108,20 @@ export function StudioWorkbench({
         {/* Top status pill */}
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <span className="rounded-full border border-[#c9d7ea] bg-[#edf2f9] px-3 py-1 text-[11px] font-semibold text-[#3b5577]">
-            {equippedList.length > 0
-              ? `正在试穿 · 已选 ${equippedList.length} 件单品`
-              : '默认展示 · 专属试衣形象'}
+            {isGenerating
+              ? `试穿渲染中 · ${(generatingElapsedMs / 1000).toFixed(1)}s`
+              : equippedList.length > 0
+                ? `正在试穿 · 已选 ${equippedList.length} 件单品`
+                : '默认展示 · 专属试衣形象'}
           </span>
           <div className="flex items-center gap-2 text-[11px]">
-            {lastTryOnElapsedMs !== null ? (
-              <span className="rounded-full bg-zinc-100 px-2.5 py-0.5 tabular-nums font-medium text-zinc-600">
+            {lastTryOnElapsedMs !== null && !isGenerating ? (
+              <span
+                title={lastTryOnTimings ? formatTryOnTimingsTooltip(lastTryOnTimings) : undefined}
+                className={`rounded-full bg-zinc-100 px-2.5 py-0.5 tabular-nums font-medium text-zinc-600 ${
+                  lastTryOnTimings ? 'cursor-help' : ''
+                }`}
+              >
                 本次耗时 {(lastTryOnElapsedMs / 1000).toFixed(1)}s
               </span>
             ) : null}
@@ -1938,11 +2197,17 @@ export function StudioWorkbench({
 
           {/* Preview Canvas */}
           <div className="order-1 relative flex min-h-[360px] flex-1 items-center justify-center overflow-hidden rounded-2xl border border-zinc-200 bg-[#f2efea] p-3 sm:order-2 sm:min-h-[540px] lg:min-h-[620px]">
-            {displayedStageUrl ? (
+            {isGenerating && placeholderPreviewUrl ? (
+              <img
+                src={placeholderPreviewUrl}
+                alt="AI 渲染中 · 本地构图预览"
+                className="max-h-[460px] w-auto max-w-full rounded-xl object-contain opacity-85 transition-opacity duration-300 sm:max-h-[700px]"
+              />
+            ) : displayedStageUrl ? (
               <img
                 src={displayedStageUrl}
                 alt={resultImageUrl && !showOriginalAvatar ? '试穿成片效果' : '专属试衣形象'}
-                className="max-h-[460px] w-auto max-w-full rounded-xl object-contain sm:max-h-[700px]"
+                className="max-h-[460px] w-auto max-w-full rounded-xl object-contain transition-opacity duration-300 sm:max-h-[700px]"
               />
             ) : (
               <div className="px-6 text-center text-xs text-zinc-500">
@@ -1952,6 +2217,38 @@ export function StudioWorkbench({
                 </p>
               </div>
             )}
+
+            {/* Frosted shimmer/scan overlay + 3-stage progress bar while AI try-on is running */}
+            {isGenerating
+              ? (() => {
+                  const stage = getTryOnProgressStage(generatingElapsedMs);
+                  return (
+                    <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center bg-white/35 px-4 backdrop-blur-[1.5px]">
+                      <div className="w-full max-w-[280px] space-y-2.5 rounded-2xl border border-white/80 bg-white/90 p-3.5 shadow-lg backdrop-blur-xs">
+                        <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-zinc-900">
+                          <span className="flex items-center gap-1.5">
+                            <span
+                              className="h-2 w-2 animate-pulse rounded-full bg-[#5c7da8]"
+                              aria-hidden="true"
+                            />
+                            AI 渲染中 · 本地构图预览
+                          </span>
+                          <span className="tabular-nums text-zinc-500">
+                            {(generatingElapsedMs / 1000).toFixed(1)}s
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-200/80">
+                          <div
+                            className="h-full rounded-full bg-[#5c7da8] transition-all duration-150"
+                            style={{ width: `${stage.percent}%` }}
+                          />
+                        </div>
+                        <div className="text-[11px] font-medium text-zinc-600">{stage.label}</div>
+                      </div>
+                    </div>
+                  );
+                })()
+              : null}
 
             {/* Quick toggle original / result */}
             {resultImageUrl ? (
@@ -2068,13 +2365,51 @@ export function StudioWorkbench({
 
         {/* Bottom primary actions */}
         <div className="mt-3 flex flex-wrap items-center gap-2">
+          <div
+            role="radiogroup"
+            aria-label="试穿速度与画质模式"
+            className="inline-flex shrink-0 items-center rounded-xl border border-zinc-200 bg-zinc-100/90 p-0.5 text-[11px]"
+          >
+            <button
+              type="button"
+              role="radio"
+              aria-checked={speedMode === 'fast'}
+              disabled={isGenerating}
+              title="优先极速模型"
+              onClick={() => setSpeedMode('fast')}
+              className={`rounded-lg px-2.5 py-1.5 font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                speedMode === 'fast'
+                  ? 'bg-white text-zinc-900 shadow-xs'
+                  : 'text-zinc-500 hover:text-zinc-800'
+              }`}
+            >
+              极速试穿
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={speedMode === 'quality'}
+              disabled={isGenerating}
+              title="旗舰 Pro 画质"
+              onClick={() => setSpeedMode('quality')}
+              className={`rounded-lg px-2.5 py-1.5 font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                speedMode === 'quality'
+                  ? 'bg-white text-zinc-900 shadow-xs'
+                  : 'text-zinc-500 hover:text-zinc-800'
+              }`}
+            >
+              高清精修
+            </button>
+          </div>
           <button
             type="button"
             disabled={isGenerating}
             onClick={() => void handleGenerateTryOn()}
             className="flex-1 rounded-xl bg-[#5c7da8] py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-[#4b6a94] disabled:opacity-50"
           >
-            {isGenerating ? '正在合成试穿效果...' : '生成试穿效果'}
+            {isGenerating
+              ? `渲染中 ${(generatingElapsedMs / 1000).toFixed(1)}s...`
+              : '生成试穿效果'}
           </button>
           {resultImageUrl ? (
             <button

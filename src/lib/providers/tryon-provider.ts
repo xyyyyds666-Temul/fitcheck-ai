@@ -1,9 +1,10 @@
 import { getPresetAvatarById } from '../preset-avatars';
 import { type TryOnProviderKind, parseTryOnProviderEnv } from '../quota';
-import type { TryOnAvatarSource, TryOnSlotKey } from '../tryon-shared';
+import type { TryOnAvatarSource, TryOnSlotKey, TryOnSpeedMode } from '../tryon-shared';
 import { type ValidatedImagePayload, detectMimeFromMagicBytes } from './vlm-analyzer';
 
 export const MOCK_TRYON_MODEL_ID = 'fitcheck-mock-tryon-v1';
+export const DEFAULT_DASHSCOPE_FAST_TRYON_MODEL = 'aitryon';
 export const DEFAULT_DASHSCOPE_TRYON_MODEL = 'aitryon-plus';
 export const DEFAULT_VOLCENGINE_TRYON_MODEL = 'doubao-seedream-5-0-pro-260628';
 export const DEFAULT_VOLCENGINE_IMAGE_SIZE = '1024x1536';
@@ -14,6 +15,16 @@ const ALLOWED_VOLCENGINE_IMAGE_SIZES = new Set([
   '1536x2048',
   '2K',
 ]);
+
+export type VolcengineResponseFormat = 'url' | 'b64_json';
+
+export function resolveVolcengineResponseFormat(override?: string | null): VolcengineResponseFormat {
+  const raw = (override ?? process.env.TRYON_VOLCENGINE_RESPONSE_FORMAT ?? '').trim().toLowerCase();
+  if (raw === 'url' || raw === 'b64_json') {
+    return raw;
+  }
+  return 'b64_json';
+}
 
 export function resolveVolcengineImageSize(override?: string | null): string {
   const raw = (override ?? process.env.TRYON_IMAGE_SIZE ?? '').trim();
@@ -33,7 +44,6 @@ const MAX_RESULT_IMAGE_BYTES = 8 * 1024 * 1024; // 8 MB safety ceiling for fetch
 const DEFAULT_TRYON_TIMEOUT_MS = 90_000;
 const MIN_TRYON_TIMEOUT_MS = 10_000;
 const MAX_TRYON_TIMEOUT_MS = 180_000;
-const DEFAULT_POLL_INTERVAL_MS = 1_500;
 const DEFAULT_MAX_POLL_ATTEMPTS = 12;
 
 export function resolveTryOnTimeoutMs(overrideMs?: number): number {
@@ -73,6 +83,16 @@ export interface TryOnSlotInput {
   image: ValidatedImagePayload | null;
 }
 
+export function computeDashScopePollDelayMs(
+  attempt: number,
+  explicitPollIntervalMs?: number,
+): number {
+  if (typeof explicitPollIntervalMs === 'number') {
+    return explicitPollIntervalMs;
+  }
+  return attempt <= 3 ? 2_000 : 800;
+}
+
 export interface TryOnProviderRequest {
   avatarSource: TryOnAvatarSource;
   presetAvatarId: string | null;
@@ -80,10 +100,17 @@ export interface TryOnProviderRequest {
   activeSlots: TryOnSlotInput[];
   provider: TryOnProviderKind;
   byokApiKey: string | null;
+  speedMode?: TryOnSpeedMode;
   timeoutMs?: number;
   pollIntervalMs?: number;
   maxPollAttempts?: number;
   fetchImpl?: typeof fetch;
+}
+
+export interface TryOnProviderTimings {
+  upstreamSubmitMs: number;
+  upstreamInferMs: number;
+  resultDecodeMs: number;
 }
 
 export interface TryOnProviderResult {
@@ -91,18 +118,35 @@ export interface TryOnProviderResult {
   provider: TryOnProviderKind;
   model: string;
   usedByok: boolean;
+  speedMode: TryOnSpeedMode;
+  timings: TryOnProviderTimings;
+}
+
+function elapsedMsSince(startMs: number): number {
+  return Math.max(0, Math.round(Date.now() - startMs));
 }
 
 export function resolveConfiguredTryOnProvider(): TryOnProviderKind {
   return parseTryOnProviderEnv(process.env.TRYON_PROVIDER);
 }
 
-export function resolveConfiguredTryOnModel(provider: TryOnProviderKind): string {
+export function resolveConfiguredTryOnModel(
+  provider: TryOnProviderKind,
+  speedMode: TryOnSpeedMode = 'quality',
+): string {
   if (provider === 'dashscope') {
+    if (speedMode === 'fast') {
+      const fastCustom = process.env.TRYON_DASHSCOPE_FAST_MODEL?.trim();
+      return fastCustom || DEFAULT_DASHSCOPE_FAST_TRYON_MODEL;
+    }
     const custom = process.env.TRYON_DASHSCOPE_MODEL?.trim();
     return custom || DEFAULT_DASHSCOPE_TRYON_MODEL;
   }
   if (provider === 'volcengine') {
+    if (speedMode === 'fast') {
+      const fastCustom = process.env.TRYON_VOLCENGINE_FAST_MODEL?.trim();
+      if (fastCustom) return fastCustom;
+    }
     const custom = process.env.TRYON_VOLCENGINE_MODEL?.trim();
     return custom || DEFAULT_VOLCENGINE_TRYON_MODEL;
   }
@@ -456,10 +500,9 @@ async function runDashScopeTryOn(
   input: TryOnProviderRequest,
   apiKey: string,
   model: string,
-): Promise<string> {
+): Promise<{ resultImageDataUrl: string; timings: TryOnProviderTimings }> {
   const fetchImpl = input.fetchImpl ?? fetch;
   const timeoutMs = resolveTryOnTimeoutMs(input.timeoutMs);
-  const pollIntervalMs = input.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
   const maxPollAttempts = input.maxPollAttempts;
   const deadlineMs = Date.now() + timeoutMs;
 
@@ -502,6 +545,7 @@ async function runDashScopeTryOn(
     },
   };
 
+  const submitStartMs = Date.now();
   const submitRes = await fetchJsonWithTimeout(
     DASHSCOPE_TRYON_SYNTHESIS_URL,
     {
@@ -516,6 +560,7 @@ async function runDashScopeTryOn(
     Math.max(100, deadlineMs - Date.now()),
     fetchImpl,
   );
+  const upstreamSubmitMs = elapsedMsSince(submitStartMs);
 
   if (!submitRes.ok) {
     throw mapUpstreamHttpFailure(submitRes.status, '阿里云百炼');
@@ -523,11 +568,20 @@ async function runDashScopeTryOn(
 
   const submitObj = (submitRes.body ?? {}) as { output?: { task_id?: string; image_url?: string } };
   if (submitObj.output?.image_url) {
-    return fetchImageUrlAsDataUrl(
+    const decodeStartMs = Date.now();
+    const resultImageDataUrl = await fetchImageUrlAsDataUrl(
       submitObj.output.image_url,
       Math.max(100, deadlineMs - Date.now()),
       fetchImpl,
     );
+    return {
+      resultImageDataUrl,
+      timings: {
+        upstreamSubmitMs,
+        upstreamInferMs: 0,
+        resultDecodeMs: elapsedMsSince(decodeStartMs),
+      },
+    };
   }
 
   const taskId = submitObj.output?.task_id;
@@ -541,6 +595,7 @@ async function runDashScopeTryOn(
   }
 
   // Once taskId is returned, upstream may already be billing; ALL poll failures MUST keep isClearlyUnbilled=false.
+  const inferStartMs = Date.now();
   let attempt = 0;
   while (Date.now() < deadlineMs) {
     if (typeof maxPollAttempts === 'number' && attempt >= maxPollAttempts) break;
@@ -548,9 +603,10 @@ async function runDashScopeTryOn(
 
     const remainingBeforeSleep = deadlineMs - Date.now();
     if (remainingBeforeSleep <= 0) break;
-    if (pollIntervalMs > 0) {
+    const pollDelayMs = computeDashScopePollDelayMs(attempt, input.pollIntervalMs);
+    if (pollDelayMs > 0) {
       await new Promise((resolve) =>
-        setTimeout(resolve, Math.min(pollIntervalMs, remainingBeforeSleep)),
+        setTimeout(resolve, Math.min(pollDelayMs, remainingBeforeSleep)),
       );
     }
 
@@ -603,11 +659,21 @@ async function runDashScopeTryOn(
           { isClearlyUnbilled: false },
         );
       }
-      return fetchImageUrlAsDataUrl(
+      const upstreamInferMs = elapsedMsSince(inferStartMs);
+      const decodeStartMs = Date.now();
+      const resultImageDataUrl = await fetchImageUrlAsDataUrl(
         pollObj.output.image_url,
         Math.max(100, deadlineMs - Date.now()),
         fetchImpl,
       );
+      return {
+        resultImageDataUrl,
+        timings: {
+          upstreamSubmitMs,
+          upstreamInferMs,
+          resultDecodeMs: elapsedMsSince(decodeStartMs),
+        },
+      };
     }
     if (status === 'FAILED' || status === 'CANCELED') {
       throw new TryOnProviderError(
@@ -631,7 +697,8 @@ async function runVolcengineTryOn(
   input: TryOnProviderRequest,
   apiKey: string,
   model: string,
-): Promise<string> {
+  speedMode: TryOnSpeedMode,
+): Promise<{ resultImageDataUrl: string; timings: TryOnProviderTimings }> {
   const fetchImpl = input.fetchImpl ?? fetch;
   const timeoutMs = resolveTryOnTimeoutMs(input.timeoutMs);
   const personImageDataUrl = input.avatarImage?.canonicalDataUrl;
@@ -675,7 +742,21 @@ async function runVolcengineTryOn(
 
   const prompt = `图1是原始人物底座。请严格保持图1人物的面部特征、发型、身材比例、姿势与背景环境完全不变，按真实穿着比例与自然光影完成换装叠穿：${slotDescriptions.join('；')}。保留各单品的真实款式、颜色与材质细节，不要美颜瘦身，不要改变人脸。`;
 
-  const res = await fetchJsonWithTimeout(
+  const basePayload: Record<string, unknown> = {
+    model,
+    prompt,
+    image: referenceImages.length === 1 ? referenceImages[0] : referenceImages,
+    size: resolveVolcengineImageSize(),
+    response_format: resolveVolcengineResponseFormat(),
+    watermark: false,
+  };
+  const initialPayload: Record<string, unknown> =
+    speedMode === 'fast'
+      ? { ...basePayload, optimize_prompt_options: { mode: 'fast' } }
+      : basePayload;
+
+  const inferStartMs = Date.now();
+  let res = await fetchJsonWithTimeout(
     VOLCENGINE_IMAGE_GENERATION_URL,
     {
       method: 'POST',
@@ -683,17 +764,30 @@ async function runVolcengineTryOn(
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,
       },
-      body: JSON.stringify({
-        model,
-        prompt,
-        image: referenceImages.length === 1 ? referenceImages[0] : referenceImages,
-        size: resolveVolcengineImageSize(),
-        response_format: 'b64_json',
-      }),
+      body: JSON.stringify(initialPayload),
     },
     timeoutMs,
     fetchImpl,
   );
+
+  // Safe compatibility fallback: retry ONCE without optimize_prompt_options only on unbilled HTTP 400.
+  if (!res.ok && res.status === 400 && speedMode === 'fast') {
+    const remainingMs = Math.max(100, timeoutMs - elapsedMsSince(inferStartMs));
+    res = await fetchJsonWithTimeout(
+      VOLCENGINE_IMAGE_GENERATION_URL,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify(basePayload),
+      },
+      remainingMs,
+      fetchImpl,
+    );
+  }
+  const upstreamInferMs = elapsedMsSince(inferStartMs);
 
   if (!res.ok) {
     throw mapUpstreamHttpFailure(res.status, '火山方舟');
@@ -704,6 +798,7 @@ async function runVolcengineTryOn(
   };
   const first = bodyObj.data?.[0];
   if (first?.b64_json && typeof first.b64_json === 'string') {
+    const decodeStartMs = Date.now();
     const cleanedB64 = first.b64_json.replace(/\s+/g, '');
     const rawBytes = Buffer.from(cleanedB64, 'base64');
     const detectedMime = detectMimeFromMagicBytes(rawBytes);
@@ -715,10 +810,27 @@ async function runVolcengineTryOn(
         { isClearlyUnbilled: false },
       );
     }
-    return assertValidResultDataUrl(`data:${detectedMime};base64,${cleanedB64}`);
+    const resultImageDataUrl = assertValidResultDataUrl(`data:${detectedMime};base64,${cleanedB64}`);
+    return {
+      resultImageDataUrl,
+      timings: {
+        upstreamSubmitMs: 0,
+        upstreamInferMs,
+        resultDecodeMs: elapsedMsSince(decodeStartMs),
+      },
+    };
   }
   if (first?.url && typeof first.url === 'string') {
-    return fetchImageUrlAsDataUrl(first.url, timeoutMs, fetchImpl);
+    const decodeStartMs = Date.now();
+    const resultImageDataUrl = await fetchImageUrlAsDataUrl(first.url, timeoutMs, fetchImpl);
+    return {
+      resultImageDataUrl,
+      timings: {
+        upstreamSubmitMs: 0,
+        upstreamInferMs,
+        resultDecodeMs: elapsedMsSince(decodeStartMs),
+      },
+    };
   }
 
   throw new TryOnProviderError(
@@ -733,7 +845,8 @@ export async function generateTryOnWithProvider(
   input: TryOnProviderRequest,
 ): Promise<TryOnProviderResult> {
   const provider = input.provider;
-  const model = resolveConfiguredTryOnModel(provider);
+  const speedMode: TryOnSpeedMode = input.speedMode === 'quality' ? 'quality' : 'fast';
+  const model = resolveConfiguredTryOnModel(provider, speedMode);
   const usedByok = Boolean(input.byokApiKey?.trim());
 
   if (provider === 'mock') {
@@ -742,15 +855,21 @@ export async function generateTryOnWithProvider(
       provider: 'mock',
       model,
       usedByok: false,
+      speedMode,
+      timings: {
+        upstreamSubmitMs: 0,
+        upstreamInferMs: 0,
+        resultDecodeMs: 0,
+      },
     };
   }
 
   const apiKey = assertTryOnApiKeyPresent(provider, input.byokApiKey);
   if (provider === 'dashscope') {
-    const resultImageDataUrl = await runDashScopeTryOn(input, apiKey, model);
-    return { resultImageDataUrl, provider, model, usedByok };
+    const { resultImageDataUrl, timings } = await runDashScopeTryOn(input, apiKey, model);
+    return { resultImageDataUrl, provider, model, usedByok, speedMode, timings };
   }
 
-  const resultImageDataUrl = await runVolcengineTryOn(input, apiKey, model);
-  return { resultImageDataUrl, provider, model, usedByok };
+  const { resultImageDataUrl, timings } = await runVolcengineTryOn(input, apiKey, model, speedMode);
+  return { resultImageDataUrl, provider, model, usedByok, speedMode, timings };
 }

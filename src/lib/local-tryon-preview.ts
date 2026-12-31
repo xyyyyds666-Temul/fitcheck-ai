@@ -14,6 +14,7 @@ export interface LocalPreviewInput {
   presetAvatarId: string;
   avatarImageDataUrl: string | null;
   activeSlots: LocalPreviewSlotItem[];
+  variant?: 'fallback' | 'generating_placeholder';
 }
 
 function loadImageElement(src: string): Promise<HTMLImageElement> {
@@ -151,28 +152,36 @@ export async function renderLocalFallbackPreviewDataUrl(
     ctx.restore();
   }
 
+  const isGeneratingPlaceholder = input.variant === 'generating_placeholder';
+
   // Prominent top watermark banner
   drawRoundedRect(ctx, 28, 28, width - 56, 36, 10);
-  ctx.fillStyle = '#fef3c7';
+  ctx.fillStyle = isGeneratingPlaceholder ? '#f4f4f5' : '#fef3c7';
   ctx.fill();
-  ctx.strokeStyle = '#f59e0b';
+  ctx.strokeStyle = isGeneratingPlaceholder ? '#a1a1aa' : '#f59e0b';
   ctx.lineWidth = 1.5;
   ctx.stroke();
 
-  ctx.fillStyle = '#92400e';
+  ctx.fillStyle = isGeneratingPlaceholder ? '#3f3f46' : '#92400e';
   ctx.font = 'bold 14px sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText(LOCAL_FALLBACK_WATERMARK_TEXT, width / 2, 51);
+  ctx.fillText(
+    isGeneratingPlaceholder ? 'AI 构图预览 · 正在云端渲染中...' : LOCAL_FALLBACK_WATERMARK_TEXT,
+    width / 2,
+    51,
+  );
 
   // Diagonal subtle watermark across image
-  ctx.save();
-  ctx.translate(width / 2, height / 2);
-  ctx.rotate(-Math.PI / 8);
-  ctx.fillStyle = 'rgba(146, 64, 14, 0.16)';
-  ctx.font = 'bold 26px sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText('本地简易预览 · 非 AI 试穿', 0, 0);
-  ctx.restore();
+  if (!isGeneratingPlaceholder) {
+    ctx.save();
+    ctx.translate(width / 2, height / 2);
+    ctx.rotate(-Math.PI / 8);
+    ctx.fillStyle = 'rgba(146, 64, 14, 0.16)';
+    ctx.font = 'bold 26px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('本地简易预览 · 非 AI 试穿', 0, 0);
+    ctx.restore();
+  }
 
   // Footer note
   drawRoundedRect(ctx, 28, height - 66, width - 56, 38, 10);
@@ -181,7 +190,13 @@ export async function renderLocalFallbackPreviewDataUrl(
   ctx.fillStyle = '#52525b';
   ctx.font = '12px sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText('仅浏览器本地合成 · 未调用付费接口 · 未扣减今日额度', width / 2, height - 43);
+  ctx.fillText(
+    isGeneratingPlaceholder
+      ? '本地构图占位预览 · 正式 AI 试穿成片生成后将自动替换'
+      : '仅浏览器本地合成 · 未调用付费接口 · 未扣减今日额度',
+    width / 2,
+    height - 43,
+  );
 
   return canvas.toDataURL('image/png');
 }

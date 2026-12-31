@@ -135,7 +135,7 @@ export function ByokKeyManagerCard({ userId }: ByokKeyManagerCardProps) {
         <div className="space-y-1.5">
           <div className="font-bold text-amber-950">试穿生图 / 叠穿通道（图片合成）</div>
           <p className="text-amber-900">
-            统一使用 <strong>火山方舟 doubao-seedream-5-0-pro-260628</strong>（支持叠穿/配饰，服务端环境变量{' '}
+            统一使用 <strong>火山方舟 Seedream 系列</strong>（极速试穿可配 <strong>5.0 Flash</strong> / 高清精修 <strong>5.0 Pro</strong>，服务端环境变量{' '}
             <code className="break-all rounded bg-white/80 px-1.5 py-0.5 text-xs sm:text-[13px]">TRYON_VOLCENGINE_API_KEY</code>
             ）。普通用户直接填入本页第 2 栏即可（仅存本机浏览器）。
           </p>
@@ -252,7 +252,7 @@ export function ByokKeyManagerCard({ userId }: ByokKeyManagerCardProps) {
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-white px-3.5 py-2.5 text-sm">
               <div className="min-w-0">
                 <div className="font-semibold text-zinc-800">
-                  火山方舟（doubao-seedream-5-0-pro-260628）
+                  火山方舟 Seedream（支持极速 Flash / 精修 Pro）
                 </div>
                 <div className="font-mono text-xs text-zinc-500 sm:text-[13px]">
                   {maskApiKey(storedKeys.tryon.apiKey)}
@@ -271,7 +271,7 @@ export function ByokKeyManagerCard({ userId }: ByokKeyManagerCardProps) {
           <div className="space-y-1.5 text-sm">
             <span className="font-medium text-zinc-700">试穿模型通道</span>
             <div className="rounded-lg border border-orange-200 bg-white px-3 py-2.5 text-sm font-medium text-zinc-800">
-              火山方舟 doubao-seedream-5-0-pro-260628（支持叠穿 / 配饰）
+              火山方舟 Seedream（极速 Flash / 精修 Pro · 支持叠穿与配饰）
             </div>
           </div>
 
@@ -368,7 +368,7 @@ export function ByokKeyManagerCard({ userId }: ByokKeyManagerCardProps) {
         <div className="space-y-3.5 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-4 sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
             <span className="font-bold text-zinc-900">
-              路线 B（推荐 · 试穿生图/叠穿）：火山方舟 doubao-seedream-5-0-pro-260628
+              路线 B（推荐 · 试穿生图/叠穿）：火山方舟 Seedream 系列（Flash / Pro）
             </span>
             <a
               href="https://console.volcengine.com/ark"
@@ -387,7 +387,7 @@ export function ByokKeyManagerCard({ userId }: ByokKeyManagerCardProps) {
             <div className="rounded-xl border border-orange-200 bg-orange-50/60 p-3.5">
               <div className="font-bold text-orange-900">② 开通对应模型</div>
               <p className="mt-1.5 text-orange-800">
-                进入模型广场开通 Doubao-Seedream 5.0 Pro。
+                进入模型广场开通 Doubao-Seedream 5.0 Pro；如使用「极速试穿」模式，请同步开通 <strong>Doubao-Seedream 5.0 Flash</strong>。
                 <strong>小技巧：可直接问火山方舟网页里的 AI 助手「帮我开通 Seedream 模型」</strong>。
               </p>
             </div>
