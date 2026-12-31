@@ -44,7 +44,6 @@ const MAX_RESULT_IMAGE_BYTES = 8 * 1024 * 1024; // 8 MB safety ceiling for fetch
 const DEFAULT_TRYON_TIMEOUT_MS = 90_000;
 const MIN_TRYON_TIMEOUT_MS = 10_000;
 const MAX_TRYON_TIMEOUT_MS = 180_000;
-const DEFAULT_POLL_INTERVAL_MS = 1_500;
 const DEFAULT_MAX_POLL_ATTEMPTS = 12;
 
 export function resolveTryOnTimeoutMs(overrideMs?: number): number {

@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import test, { after, before, beforeEach } from 'node:test';
 import type { PrismaClient } from '@prisma/client';
+import { POST as postModelAvatarRoute } from '../src/app/api/model-avatar/route.ts';
 import { POST as postTryOnRoute } from '../src/app/api/tryon/route.ts';
 import { analyzeGarmentForUser } from '../src/lib/analyze.ts';
-import { registerAccount } from '../src/lib/auth.ts';
+import { SESSION_COOKIE_NAME, registerAccount } from '../src/lib/auth.ts';
+import { computeTryOnCompressedDimensions } from '../src/lib/image-privacy.ts';
 import {
   DEFAULT_DASHSCOPE_FAST_TRYON_MODEL,
   DEFAULT_DASHSCOPE_TRYON_MODEL,
@@ -15,7 +17,12 @@ import {
 } from '../src/lib/providers/tryon-provider.ts';
 import { getUserDailyFreeTryOnUsage } from '../src/lib/quota.ts';
 import { runTryOnForUser } from '../src/lib/tryon.ts';
-import { computeTryOnSignature } from '../src/lib/tryon-shared.ts';
+import {
+  computeTryOnSignature,
+  formatTryOnModelLabel,
+  formatTryOnTimingsTooltip,
+  getTryOnProgressStage,
+} from '../src/lib/tryon-shared.ts';
 import { createIsolatedTestDatabase } from './helpers/test-db.mts';
 
 let db: PrismaClient;
@@ -533,4 +540,116 @@ test('TC-11: unauthenticated request with speedMode returns 401, cross-user anal
       ),
     (err: unknown) => err instanceof TryOnProviderError && err.statusCode === 400 && err.code === 'UNEXPECTED_FIELD',
   );
+});
+
+test('Review #11: computeTryOnCompressedDimensions boundaries, shared UI helpers, and model-avatar watermark:false', async () => {
+  // 1. computeTryOnCompressedDimensions boundaries
+  const downscaled = computeTryOnCompressedDimensions(1792, 1344);
+  assert.deepEqual(downscaled, { width: 896, height: 672 });
+
+  const portrait = computeTryOnCompressedDimensions(1200, 1800);
+  assert.deepEqual(portrait, { width: 597, height: 896 });
+
+  const small = computeTryOnCompressedDimensions(640, 480);
+  assert.deepEqual(small, { width: 640, height: 480 });
+
+  const clampedMax = computeTryOnCompressedDimensions(2000, 1000, 99999);
+  assert.deepEqual(clampedMax, { width: 2000, height: 1000 });
+
+  const clampedMin = computeTryOnCompressedDimensions(1000, 500, 10);
+  assert.deepEqual(clampedMin, { width: 128, height: 64 });
+
+  // 2. formatTryOnModelLabel
+  assert.equal(formatTryOnModelLabel('mock', 'fitcheck-mock-tryon-v1'), 'Mock 零费用试穿示意图');
+  assert.equal(formatTryOnModelLabel('dashscope', 'aitryon'), '阿里云百炼 aitryon');
+  assert.equal(formatTryOnModelLabel('dashscope', ''), '阿里云百炼试穿');
+  assert.equal(formatTryOnModelLabel('volcengine', 'doubao-seedream-5-0-pro-260628'), '火山方舟 doubao-seedream-5-0-pro-260628');
+  assert.equal(formatTryOnModelLabel('volcengine', null), '火山方舟 Seedream');
+  assert.equal(formatTryOnModelLabel('unknown', null), 'AI 试穿成片');
+
+  // 3. getTryOnProgressStage
+  const stage1 = getTryOnProgressStage(0);
+  assert.equal(stage1.step, 1);
+  assert.equal(stage1.percent, 8);
+  const stage1End = getTryOnProgressStage(799);
+  assert.equal(stage1End.step, 1);
+  assert.ok(stage1End.percent <= 25);
+
+  const stage2 = getTryOnProgressStage(800);
+  assert.equal(stage2.step, 2);
+  assert.equal(stage2.percent, 25);
+  const stage2Mid = getTryOnProgressStage(6_400);
+  assert.equal(stage2Mid.step, 2);
+  assert.ok(stage2Mid.percent > 25 && stage2Mid.percent <= 82);
+
+  const stage3 = getTryOnProgressStage(12_000);
+  assert.equal(stage3.step, 3);
+  assert.equal(stage3.percent, 82);
+  const stage3Cap = getTryOnProgressStage(120_000);
+  assert.equal(stage3Cap.step, 3);
+  assert.equal(stage3Cap.percent, 95);
+
+  // 4. formatTryOnTimingsTooltip
+  assert.equal(
+    formatTryOnTimingsTooltip({
+      parseAndValidateMs: 3,
+      quotaReserveMs: 24,
+      upstreamSubmitMs: 0,
+      upstreamInferMs: 23149,
+      resultDecodeMs: 2,
+      totalMs: 23178,
+    }),
+    '校验 3ms · 预扣 24ms · 推理 23.1s · 解码 2ms',
+  );
+  assert.equal(
+    formatTryOnTimingsTooltip({
+      parseAndValidateMs: 4,
+      quotaReserveMs: 20,
+      upstreamSubmitMs: 350,
+      upstreamInferMs: 12000,
+      resultDecodeMs: 180,
+      totalMs: 12554,
+    }),
+    '校验 4ms · 预扣 20ms · 提交 350ms · 推理 12.0s · 解码 180ms',
+  );
+
+  // 5. POST /api/model-avatar sends watermark: false
+  process.env.TRYON_PROVIDER = 'volcengine';
+  process.env.TRYON_VOLCENGINE_API_KEY = 'test-volc-avatar-watermark';
+  process.env.DAILY_LIVE_TRYON_CAP = '10';
+  const { sessionToken } = await registerAccount(
+    { username: 'speed_avatar_wm', email: 'speed_avatar_wm@example.com', password: 'Password123!' },
+    db,
+  );
+  const originalFetch = globalThis.fetch;
+  let capturedBody: Record<string, unknown> | null = null;
+  globalThis.fetch = async (_url, init) => {
+    capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+    return new Response(JSON.stringify({ data: [{ b64_json: pngBase64('avatar-wm-res') }] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+  try {
+    const req = new Request('http://localhost:3000/api/model-avatar', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'http://localhost:3000',
+        Cookie: `${SESSION_COOKIE_NAME}=${sessionToken}`,
+      },
+      body: JSON.stringify({
+        photoImageDataUrl: pngDataUrl('avatar-wm-src'),
+        heightCm: 165,
+        weightKg: 52,
+        bodyShape: '均衡身型',
+      }),
+    });
+    const res = await postModelAvatarRoute(req);
+    assert.equal(res.status, 200);
+    assert.ok(capturedBody);
+    assert.equal((capturedBody as Record<string, unknown>).watermark, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

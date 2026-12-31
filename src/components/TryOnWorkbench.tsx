@@ -37,6 +37,9 @@ import {
   type TryOnSpeedMode,
   type TryOnTimings,
   computeTryOnSignature,
+  formatTryOnModelLabel,
+  formatTryOnTimingsTooltip,
+  getTryOnProgressStage,
 } from '@/lib/tryon-shared';
 
 interface SlotStateItem {
@@ -100,42 +103,11 @@ const EMPTY_SLOTS: Record<TryOnSlotKey, SlotStateItem | null> = {
   accessory: null,
 };
 
-function getTryOnProgressStage(elapsedMs: number): {
-  step: 1 | 2 | 3;
-  label: string;
-  pct: number;
-} {
-  if (elapsedMs < 800) {
-    return {
-      step: 1,
-      label: '1/3 压缩打包底座与单品',
-      pct: Math.max(8, Math.min(28, Math.round((elapsedMs / 800) * 28))),
-    };
-  }
-  if (elapsedMs < 12000) {
-    const ratio = (elapsedMs - 800) / (12000 - 800);
-    return {
-      step: 2,
-      label: '2/3 AI 匹配身材与面料褶皱',
-      pct: Math.min(82, Math.round(28 + ratio * 54)),
-    };
-  }
-  const extra = Math.min(1, (elapsedMs - 12000) / 15000);
-  return {
-    step: 3,
-    label: '3/3 精修光影并写入本机预览',
-    pct: Math.min(96, Math.round(82 + extra * 14)),
-  };
-}
-
-function formatTryOnTimingsTooltip(timings: TryOnTimings | null): string | undefined {
-  if (!timings) return undefined;
-  return [
-    `校验 ${Math.round(timings.parseAndValidateMs)}ms`,
-    `预扣 ${Math.round(timings.quotaReserveMs)}ms`,
-    `推理 ${(timings.upstreamInferMs / 1000).toFixed(1)}s`,
-    `解码 ${Math.round(timings.resultDecodeMs)}ms`,
-  ].join(' · ');
+function buildCompactDataUrlCacheKey(raw: string): string {
+  const len = raw.length;
+  if (len <= 160) return `${len}:${raw}`;
+  const mid = Math.floor(len / 2);
+  return `${len}:${raw.slice(0, 48)}:${raw.slice(mid, mid + 48)}:${raw.slice(-48)}`;
 }
 
 export function TryOnWorkbench({
@@ -263,24 +235,36 @@ export function TryOnWorkbench({
   const [dailyRemaining, setDailyRemaining] = useState<number>(initialDailyRemaining);
   const [activePasteTarget, setActivePasteTarget] = useState<'avatar' | TryOnSlotKey>('top');
   const abortControllerRef = useRef<AbortController | null>(null);
+  const previewSectionRef = useRef<HTMLDivElement | null>(null);
   const tryOnReqSeqRef = useRef(0);
+  const activeTryOnSeqRef = useRef<number | null>(null);
   const destroyedRef = useRef(false);
   const compressedTryOnCacheRef = useRef<Map<string, string>>(new Map());
+  const compressedCacheEpochRef = useRef(0);
+
+  function clearCompressedTryOnCache() {
+    compressedCacheEpochRef.current += 1;
+    compressedTryOnCacheRef.current.clear();
+  }
 
   async function getCompressedTryOnDataUrl(dataUrl: string): Promise<string> {
     const cache = compressedTryOnCacheRef.current;
-    const hit = cache.get(dataUrl);
+    const cacheKey = buildCompactDataUrlCacheKey(dataUrl);
+    const hit = cache.get(cacheKey);
     if (hit) {
-      cache.delete(dataUrl);
-      cache.set(dataUrl, hit);
+      cache.delete(cacheKey);
+      cache.set(cacheKey, hit);
       return hit;
     }
+    const cacheEpoch = compressedCacheEpochRef.current;
     const compressed = await compressImageDataUrlForTryOn(dataUrl);
-    if (cache.size >= 30) {
-      const oldestKey = cache.keys().next().value;
-      if (oldestKey !== undefined) cache.delete(oldestKey);
+    if (cacheEpoch === compressedCacheEpochRef.current && !destroyedRef.current) {
+      if (cache.size >= 30) {
+        const oldestKey = cache.keys().next().value;
+        if (oldestKey !== undefined) cache.delete(oldestKey);
+      }
+      cache.set(cacheKey, compressed);
     }
-    cache.set(dataUrl, compressed);
     return compressed;
   }
 
@@ -297,6 +281,7 @@ export function TryOnWorkbench({
   const [isGenerating, setIsGenerating] = useState(false);
   const [generatingElapsedMs, setGeneratingElapsedMs] = useState(0);
   const [placeholderPreviewUrl, setPlaceholderPreviewUrl] = useState<string | null>(null);
+  const [bgDoneNotice, setBgDoneNotice] = useState(false);
   const [lastTryOnElapsedMs, setLastTryOnElapsedMs] = useState<number | null>(null);
   const [lastTryOnTimings, setLastTryOnTimings] = useState<TryOnTimings | null>(null);
 
@@ -400,14 +385,16 @@ export function TryOnWorkbench({
     let cancelled = false;
     destroyedRef.current = false;
     tryOnReqSeqRef.current += 1;
+    activeTryOnSeqRef.current = null;
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
     localResultCacheRef.current.clear();
-    compressedTryOnCacheRef.current.clear();
+    clearCompressedTryOnCache();
     userOverrodeAvatarRef.current = false;
     setIsGenerating(false);
     setGeneratingElapsedMs(0);
     setPlaceholderPreviewUrl(null);
+    setBgDoneNotice(false);
     setLastTryOnElapsedMs(null);
     setLastTryOnTimings(null);
     setHistoryItems([]);
@@ -470,13 +457,15 @@ export function TryOnWorkbench({
             }
             avatarLoadGenerationRef.current += 1;
             tryOnReqSeqRef.current += 1;
+            activeTryOnSeqRef.current = null;
             abortControllerRef.current?.abort();
             abortControllerRef.current = null;
             localResultCacheRef.current.clear();
-            compressedTryOnCacheRef.current.clear();
+            clearCompressedTryOnCache();
             setIsGenerating(false);
             setGeneratingElapsedMs(0);
             setPlaceholderPreviewUrl(null);
+            setBgDoneNotice(false);
             setLastTryOnElapsedMs(null);
             setLastTryOnTimings(null);
             setHistoryItems([]);
@@ -494,12 +483,14 @@ export function TryOnWorkbench({
           ) {
             avatarLoadGenerationRef.current += 1;
             tryOnReqSeqRef.current += 1;
+            activeTryOnSeqRef.current = null;
             abortControllerRef.current?.abort();
             abortControllerRef.current = null;
-            compressedTryOnCacheRef.current.clear();
+            clearCompressedTryOnCache();
             setIsGenerating(false);
             setGeneratingElapsedMs(0);
             setPlaceholderPreviewUrl(null);
+            setBgDoneNotice(false);
             setLastTryOnElapsedMs(null);
             setLastTryOnTimings(null);
             setEffectivePrivacyTier(msg.privacyMode);
@@ -565,6 +556,9 @@ export function TryOnWorkbench({
 
   function handleSelectHistoryItem(item: HistoryGalleryItem) {
     setResultImageUrl(item.imageUrl);
+    setLastTryOnElapsedMs(null);
+    setLastTryOnTimings(null);
+    setBgDoneNotice(false);
     setCurrentResultLocalKey(item.key);
     setCurrentResultSignature(item.signature);
     setCurrentResultDefaultTitle(item.slotSummary || '历史试穿搭配');
@@ -918,6 +912,9 @@ export function TryOnWorkbench({
     if (cached) {
       const snap = snapshotActiveSlots();
       setResultImageUrl(cached.resultImageDataUrl);
+      setLastTryOnElapsedMs(null);
+      setLastTryOnTimings(null);
+      setBgDoneNotice(false);
       setCurrentResultLocalKey(buildTryOnResultKey(userId, signature));
       setCurrentResultSignature(signature);
       setCurrentResultDefaultTitle(snap.title);
@@ -966,7 +963,7 @@ export function TryOnWorkbench({
           effectiveByokKey = savedTryOn.apiKey;
           effectiveByokProvider = savedTryOn.provider;
           setByokAutoNotice(
-            `今日免费 ${dailyFreeLimit} 次已用完，正在自动使用你本机保存的个人火山方舟（doubao-seedream-5-0-pro-260628）API 计费。`,
+            `今日免费 ${dailyFreeLimit} 次已用完，正在自动使用你本机保存的个人火山方舟 API Key（按当前速度/画质档位）计费。`,
           );
         } else {
           setShowQuotaModal(true);
@@ -976,12 +973,16 @@ export function TryOnWorkbench({
     }
 
     const reqSeq = ++tryOnReqSeqRef.current;
+    activeTryOnSeqRef.current = reqSeq;
     abortControllerRef.current?.abort();
     const controller = new AbortController();
     abortControllerRef.current = controller;
     const activeSlotsAtRequest = [...activeSlotEntries];
 
     setPlaceholderPreviewUrl(null);
+    setBgDoneNotice(false);
+    setLastTryOnElapsedMs(null);
+    setLastTryOnTimings(null);
     setGeneratingElapsedMs(0);
     setIsGenerating(true);
 
@@ -995,9 +996,15 @@ export function TryOnWorkbench({
         label: item.label || TRYON_SLOT_LABELS[slot],
         imageDataUrl: item.imageDataUrl,
       })),
+      variant: 'generating_placeholder',
     })
       .then((previewUrl) => {
-        if (destroyedRef.current || controller.signal.aborted || reqSeq !== tryOnReqSeqRef.current) {
+        if (
+          destroyedRef.current ||
+          controller.signal.aborted ||
+          activeTryOnSeqRef.current !== reqSeq ||
+          reqSeq !== tryOnReqSeqRef.current
+        ) {
           return;
         }
         setPlaceholderPreviewUrl(previewUrl);
@@ -1007,7 +1014,26 @@ export function TryOnWorkbench({
       });
 
     try {
-      // Try-on input slimming: compress ONLY the transient request payload; never mutate state or IndexedDB originals.
+      // Try-on input slimming: compress avatar + active slot images concurrently; never mutate state or IndexedDB originals.
+      const avatarCompressTask: Promise<string | null> =
+        avatarSource === 'L1_PRESET'
+          ? defaultTryOnProvider !== 'mock' || effectiveByokKey
+            ? rasterizePresetAvatarToPngDataUrl(presetAvatarId).then((r) =>
+                getCompressedTryOnDataUrl(r),
+              )
+            : Promise.resolve(null)
+          : getCompressedTryOnDataUrl(customAvatarDataUrl);
+
+      const [compressedAvatar, ...compressedSlotImages] = await Promise.all([
+        avatarCompressTask,
+        ...TRYON_SLOT_KEYS.map((slot) => {
+          const entry = slotsPayload[slot];
+          return entry?.imageDataUrl
+            ? getCompressedTryOnDataUrl(entry.imageDataUrl)
+            : Promise.resolve(null);
+        }),
+      ]);
+
       const compressedSlotsPayload: Record<
         TryOnSlotKey,
         { label: string; imageDataUrl?: string; analysisId?: string } | null
@@ -1017,16 +1043,16 @@ export function TryOnWorkbench({
         outerwear: null,
         accessory: null,
       };
-      for (const slot of TRYON_SLOT_KEYS) {
+      TRYON_SLOT_KEYS.forEach((slot, idx) => {
         const entry = slotsPayload[slot];
-        if (!entry) continue;
+        if (!entry) return;
+        const compressedImg = compressedSlotImages[idx];
         compressedSlotsPayload[slot] = {
           ...entry,
-          ...(entry.imageDataUrl
-            ? { imageDataUrl: await getCompressedTryOnDataUrl(entry.imageDataUrl) }
-            : {}),
+          ...(entry.imageDataUrl && compressedImg ? { imageDataUrl: compressedImg } : {}),
         };
-      }
+      });
+
       if (destroyedRef.current || controller.signal.aborted || reqSeq !== tryOnReqSeqRef.current) {
         return;
       }
@@ -1038,15 +1064,11 @@ export function TryOnWorkbench({
       };
       if (avatarSource === 'L1_PRESET') {
         body.presetAvatarId = presetAvatarId;
-        if (defaultTryOnProvider !== 'mock' || effectiveByokKey) {
-          const rasterized = await rasterizePresetAvatarToPngDataUrl(presetAvatarId);
-          body.avatarImageDataUrl = await getCompressedTryOnDataUrl(rasterized);
+        if (compressedAvatar) {
+          body.avatarImageDataUrl = compressedAvatar;
         }
       } else {
-        body.avatarImageDataUrl = await getCompressedTryOnDataUrl(customAvatarDataUrl);
-      }
-      if (destroyedRef.current || controller.signal.aborted || reqSeq !== tryOnReqSeqRef.current) {
-        return;
+        body.avatarImageDataUrl = compressedAvatar;
       }
       if (effectiveByokKey) {
         body.byokApiKey = effectiveByokKey;
@@ -1066,6 +1088,7 @@ export function TryOnWorkbench({
         message?: string;
         resultImageDataUrl?: string;
         provider?: TryOnProviderKind;
+        model?: string;
         usedByok?: boolean;
         elapsedMs?: number;
         timings?: TryOnTimings;
@@ -1086,7 +1109,7 @@ export function TryOnWorkbench({
           if (savedTryOn) {
             setIsGenerating(false);
             setByokAutoNotice(
-              `今日免费 ${dailyFreeLimit} 次已用完，正在自动切换使用你本机保存的个人火山方舟（doubao-seedream-5-0-pro-260628）API 计费。`,
+              `今日免费 ${dailyFreeLimit} 次已用完，正在自动切换使用你本机保存的个人火山方舟 API Key（按当前速度/画质档位）计费。`,
             );
             void submitTryOnRequest({
               byokApiKey: savedTryOn.apiKey,
@@ -1120,12 +1143,7 @@ export function TryOnWorkbench({
       }
 
       // IMPORTANT anti-drift guarantee: NEVER overwrite avatar base state with resultImageDataUrl!
-      const providerLabel =
-        data.provider === 'mock'
-          ? 'Mock 零费用试穿示意图'
-          : data.provider === 'dashscope'
-            ? '阿里云百炼 aitryon-plus'
-            : '火山方舟 Seedream 5.0 Pro';
+      const providerLabel = formatTryOnModelLabel(data.provider, data.model);
       const usedByok = Boolean(data.usedByok);
       const accessoryTip = data.accessoryTip ?? null;
 
@@ -1196,6 +1214,7 @@ export function TryOnWorkbench({
         cacheHit: false,
         accessoryTip,
       });
+      setBgDoneNotice(true);
       setShowQuotaModal(false);
       setByokApiKey('');
     } catch (err) {
@@ -1207,9 +1226,14 @@ export function TryOnWorkbench({
       }
       if (reqSeq === tryOnReqSeqRef.current) {
         setPlaceholderPreviewUrl(null);
+        setLastTryOnElapsedMs(null);
+        setLastTryOnTimings(null);
         setErrorMessage('网络请求异常，请稍后重试。');
       }
     } finally {
+      if (activeTryOnSeqRef.current === reqSeq) {
+        activeTryOnSeqRef.current = null;
+      }
       if (abortControllerRef.current === controller) {
         abortControllerRef.current = null;
       }
@@ -1520,9 +1544,10 @@ export function TryOnWorkbench({
                 type="button"
                 role="radio"
                 aria-checked={speedMode === 'fast'}
+                disabled={isGenerating}
                 title="优先极速模型"
                 onClick={() => setSpeedMode('fast')}
-                className={`rounded-lg px-3 py-1.5 font-semibold transition ${
+                className={`rounded-lg px-3 py-1.5 font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
                   speedMode === 'fast'
                     ? 'bg-white text-zinc-900 shadow-xs'
                     : 'text-zinc-500 hover:text-zinc-800'
@@ -1534,9 +1559,10 @@ export function TryOnWorkbench({
                 type="button"
                 role="radio"
                 aria-checked={speedMode === 'quality'}
+                disabled={isGenerating}
                 title="旗舰 Pro 画质"
                 onClick={() => setSpeedMode('quality')}
-                className={`rounded-lg px-3 py-1.5 font-semibold transition ${
+                className={`rounded-lg px-3 py-1.5 font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
                   speedMode === 'quality'
                     ? 'bg-white text-zinc-900 shadow-xs'
                     : 'text-zinc-500 hover:text-zinc-800'
@@ -1565,7 +1591,10 @@ export function TryOnWorkbench({
         </div>
 
         {/* Right: Preview */}
-        <div className="flex flex-col justify-between rounded-xl border border-zinc-200 bg-zinc-50/70 p-4 lg:col-span-5">
+        <div
+          ref={previewSectionRef}
+          className="flex flex-col justify-between rounded-xl border border-zinc-200 bg-zinc-50/70 p-4 lg:col-span-5"
+        >
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="font-bold text-zinc-800">试穿成片预览区</span>
@@ -1578,9 +1607,9 @@ export function TryOnWorkbench({
                     />
                     试穿渲染中 · {(generatingElapsedMs / 1000).toFixed(1)}s
                   </span>
-                ) : lastTryOnElapsedMs !== null ? (
+                ) : lastTryOnElapsedMs !== null && !resultMeta?.cacheHit ? (
                   <span
-                    title={formatTryOnTimingsTooltip(lastTryOnTimings)}
+                    title={lastTryOnTimings ? formatTryOnTimingsTooltip(lastTryOnTimings) : undefined}
                     className={`rounded-full bg-zinc-200/80 px-2 py-0.5 tabular-nums font-medium text-zinc-700 ${
                       lastTryOnTimings ? 'cursor-help' : ''
                     }`}
@@ -1638,7 +1667,7 @@ export function TryOnWorkbench({
                         <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-200">
                           <div
                             className="h-full rounded-full bg-orange-500 transition-all duration-150"
-                            style={{ width: `${stage.pct}%` }}
+                            style={{ width: `${stage.percent}%` }}
                           />
                         </div>
                         <div className="text-[11px] font-medium text-zinc-600">{stage.label}</div>
@@ -1960,7 +1989,7 @@ export function TryOnWorkbench({
             {/* Option 1: BYOK */}
             <div className="space-y-3 rounded-xl border border-zinc-200 bg-zinc-50 p-4">
               <div className="text-xs font-bold text-zinc-900">
-                填入火山方舟试穿 API Key（doubao-seedream-5-0-pro-260628）
+                填入火山方舟试穿 API Key（按当前速度/画质档位计费）
               </div>
               <div className="rounded-lg bg-white p-2.5 text-[11px] leading-relaxed text-zinc-600">
                 <div>
@@ -2141,6 +2170,18 @@ export function TryOnWorkbench({
             </div>
           </div>
         </div>
+      ) : null}
+      {bgDoneNotice && !isGenerating && resultImageUrl ? (
+        <button
+          type="button"
+          onClick={() => {
+            setBgDoneNotice(false);
+            previewSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }}
+          className="fixed bottom-4 right-4 z-40 flex items-center gap-2 rounded-full border border-emerald-300 bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-lg transition hover:bg-emerald-700"
+        >
+          <span>试穿图已生成 · 点击查看 →</span>
+        </button>
       ) : null}
       <ApiErrorDiagnosisModal
         open={showErrorModal && Boolean(errorMessage)}

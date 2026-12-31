@@ -34,7 +34,14 @@ import { clearPosterCutoutCaches } from '@/lib/poster-cutout';
 import { PLATFORM_TAG_OPTIONS, type SerializedTryOnLook } from '@/lib/looks-shared';
 import type { SerializedWardrobeItem } from '@/lib/profile-shared';
 import type { TryOnProviderKind, VlmProviderKind } from '@/lib/quota';
-import type { TryOnSlotKey, TryOnSpeedMode, TryOnTimings } from '@/lib/tryon-shared';
+import {
+  type TryOnSlotKey,
+  type TryOnSpeedMode,
+  type TryOnTimings,
+  formatTryOnModelLabel,
+  formatTryOnTimingsTooltip,
+  getTryOnProgressStage,
+} from '@/lib/tryon-shared';
 
 export type StudioCategoryTab = 'all' | 'daily' | 'top' | 'bottom' | 'outerwear' | 'shoes' | 'accessory';
 export type StudioSlotKey = 'top' | 'outerwear' | 'bottom' | 'shoes' | 'accessory';
@@ -251,42 +258,11 @@ function getPrimaryEquippedItem(
   );
 }
 
-function getTryOnProgressStage(elapsedMs: number): {
-  step: 1 | 2 | 3;
-  label: string;
-  pct: number;
-} {
-  if (elapsedMs < 800) {
-    return {
-      step: 1,
-      label: '1/3 压缩打包底座与单品',
-      pct: Math.max(8, Math.min(28, Math.round((elapsedMs / 800) * 28))),
-    };
-  }
-  if (elapsedMs < 12000) {
-    const ratio = (elapsedMs - 800) / (12000 - 800);
-    return {
-      step: 2,
-      label: '2/3 AI 匹配身材与面料褶皱',
-      pct: Math.min(82, Math.round(28 + ratio * 54)),
-    };
-  }
-  const extra = Math.min(1, (elapsedMs - 12000) / 15000);
-  return {
-    step: 3,
-    label: '3/3 精修光影并写入本机预览',
-    pct: Math.min(96, Math.round(82 + extra * 14)),
-  };
-}
-
-function formatTryOnTimingsTooltip(timings: TryOnTimings | null): string | undefined {
-  if (!timings) return undefined;
-  return [
-    `校验 ${Math.round(timings.parseAndValidateMs)}ms`,
-    `预扣 ${Math.round(timings.quotaReserveMs)}ms`,
-    `推理 ${(timings.upstreamInferMs / 1000).toFixed(1)}s`,
-    `解码 ${Math.round(timings.resultDecodeMs)}ms`,
-  ].join(' · ');
+function buildCompactDataUrlCacheKey(raw: string): string {
+  const len = raw.length;
+  if (len <= 160) return `${len}:${raw}`;
+  const mid = Math.floor(len / 2);
+  return `${len}:${raw.slice(0, 48)}:${raw.slice(mid, mid + 48)}:${raw.slice(-48)}`;
 }
 
 export function StudioWorkbench({
@@ -387,8 +363,10 @@ export function StudioWorkbench({
   const pendingRecallAnalysisIdRef = useRef<string | null>(initialAnalyses[0]?.id ?? null);
   const currentResultGarmentIdRef = useRef<string | null>(null);
   const tryOnReqSeqRef = useRef(0);
+  const activeTryOnSeqRef = useRef<number | null>(null);
   const tryOnAbortControllerRef = useRef<AbortController | null>(null);
   const compressedTryOnCacheRef = useRef<Map<string, string>>(new Map());
+  const compressedCacheEpochRef = useRef(0);
   const analyzeReqSeqRef = useRef(0);
   const dropFileSeqRef = useRef(0);
   const destroyedRef = useRef(false);
@@ -397,20 +375,29 @@ export function StudioWorkbench({
   const analysesRef = useRef<SerializedGarmentAnalysis[]>(initialAnalyses);
   analysesRef.current = analyses;
 
+  function clearCompressedTryOnCache() {
+    compressedCacheEpochRef.current += 1;
+    compressedTryOnCacheRef.current.clear();
+  }
+
   async function getCompressedTryOnDataUrl(dataUrl: string): Promise<string> {
     const cache = compressedTryOnCacheRef.current;
-    const hit = cache.get(dataUrl);
+    const cacheKey = buildCompactDataUrlCacheKey(dataUrl);
+    const hit = cache.get(cacheKey);
     if (hit) {
-      cache.delete(dataUrl);
-      cache.set(dataUrl, hit);
+      cache.delete(cacheKey);
+      cache.set(cacheKey, hit);
       return hit;
     }
+    const cacheEpoch = compressedCacheEpochRef.current;
     const compressed = await compressImageDataUrlForTryOn(dataUrl);
-    if (cache.size >= 30) {
-      const oldestKey = cache.keys().next().value;
-      if (oldestKey !== undefined) cache.delete(oldestKey);
+    if (cacheEpoch === compressedCacheEpochRef.current && !destroyedRef.current) {
+      if (cache.size >= 30) {
+        const oldestKey = cache.keys().next().value;
+        if (oldestKey !== undefined) cache.delete(oldestKey);
+      }
+      cache.set(cacheKey, compressed);
     }
-    cache.set(dataUrl, compressed);
     return compressed;
   }
 
@@ -438,6 +425,7 @@ export function StudioWorkbench({
 
   function invalidateInFlightInteractions() {
     tryOnReqSeqRef.current += 1;
+    activeTryOnSeqRef.current = null;
     tryOnAbortControllerRef.current?.abort();
     tryOnAbortControllerRef.current = null;
     analyzeReqSeqRef.current += 1;
@@ -445,6 +433,8 @@ export function StudioWorkbench({
     setIsGenerating(false);
     setGeneratingElapsedMs(0);
     setPlaceholderPreviewUrl(null);
+    setLastTryOnElapsedMs(null);
+    setLastTryOnTimings(null);
     setBgDoneNotice(false);
     setAnalyzing(false);
   }
@@ -452,7 +442,7 @@ export function StudioWorkbench({
   // Load saved exclusive model / photo from IndexedDB
   useEffect(() => {
     let cancelled = false;
-    compressedTryOnCacheRef.current.clear();
+    clearCompressedTryOnCache();
     setPlaceholderPreviewUrl(null);
     setGeneratingElapsedMs(0);
     setLastTryOnElapsedMs(null);
@@ -570,9 +560,10 @@ export function StudioWorkbench({
           if (!msg || msg.userId !== userId) return;
           if (msg.type === 'PRIVACY_TIER_CHANGED') {
             clearPosterCutoutCaches();
-            compressedTryOnCacheRef.current.clear();
+            clearCompressedTryOnCache();
             // Immediately invalidate in-flight requests so stale L3 results can never overwrite state after downgrade.
             tryOnReqSeqRef.current += 1;
+            activeTryOnSeqRef.current = null;
             tryOnAbortControllerRef.current?.abort();
             tryOnAbortControllerRef.current = null;
             analyzeReqSeqRef.current += 1;
@@ -611,7 +602,8 @@ export function StudioWorkbench({
           }
           if (msg.type === 'ACCOUNT_DESTROYING' || msg.type === 'ACCOUNT_DESTROYED') {
             clearPosterCutoutCaches();
-            compressedTryOnCacheRef.current.clear();
+            clearCompressedTryOnCache();
+            activeTryOnSeqRef.current = null;
             tryOnAbortControllerRef.current?.abort();
             tryOnAbortControllerRef.current = null;
             setPlaceholderPreviewUrl(null);
@@ -1154,6 +1146,7 @@ export function StudioWorkbench({
     }
 
     const reqSeq = ++tryOnReqSeqRef.current;
+    activeTryOnSeqRef.current = reqSeq;
     tryOnAbortControllerRef.current?.abort();
     const controller = new AbortController();
     tryOnAbortControllerRef.current = controller;
@@ -1163,6 +1156,8 @@ export function StudioWorkbench({
 
     setBgDoneNotice(false);
     setGeneratingElapsedMs(0);
+    setLastTryOnElapsedMs(null);
+    setLastTryOnTimings(null);
     setPlaceholderPreviewUrl(null);
     setIsGenerating(true);
 
@@ -1176,9 +1171,15 @@ export function StudioWorkbench({
         label: item.name,
         imageDataUrl: item.imageDataUrl,
       })),
+      variant: 'generating_placeholder',
     })
       .then((previewUrl) => {
-        if (destroyedRef.current || controller.signal.aborted || reqSeq !== tryOnReqSeqRef.current) {
+        if (
+          destroyedRef.current ||
+          controller.signal.aborted ||
+          activeTryOnSeqRef.current !== reqSeq ||
+          reqSeq !== tryOnReqSeqRef.current
+        ) {
           return;
         }
         setPlaceholderPreviewUrl(previewUrl);
@@ -1188,22 +1189,30 @@ export function StudioWorkbench({
       });
 
     try {
-      // Try-on input slimming: compress ONLY the transient request payload; never mutate state or IndexedDB originals.
-      const compressedAvatar = await getCompressedTryOnDataUrl(avatarDataUrl);
+      // Try-on input slimming: compress avatar + active slot images concurrently; never mutate state or IndexedDB originals.
+      const slotKeys = ['top', 'bottom', 'outerwear', 'accessory'] as const;
+      const [compressedAvatar, ...compressedSlotImages] = await Promise.all([
+        getCompressedTryOnDataUrl(avatarDataUrl),
+        ...slotKeys.map((slotKey) => {
+          const entry = apiSlots[slotKey];
+          return entry ? getCompressedTryOnDataUrl(entry.imageDataUrl) : Promise.resolve(null);
+        }),
+      ]);
       const compressedSlots: Record<TryOnSlotKey, { label: string; imageDataUrl: string } | null> = {
         top: null,
         bottom: null,
         outerwear: null,
         accessory: null,
       };
-      for (const slotKey of ['top', 'bottom', 'outerwear', 'accessory'] as const) {
+      slotKeys.forEach((slotKey, idx) => {
         const entry = apiSlots[slotKey];
-        if (!entry) continue;
+        const compressedImg = compressedSlotImages[idx];
+        if (!entry || !compressedImg) return;
         compressedSlots[slotKey] = {
           label: entry.label,
-          imageDataUrl: await getCompressedTryOnDataUrl(entry.imageDataUrl),
+          imageDataUrl: compressedImg,
         };
-      }
+      });
       if (destroyedRef.current || controller.signal.aborted || reqSeq !== tryOnReqSeqRef.current) {
         return;
       }
@@ -1227,6 +1236,8 @@ export function StudioWorkbench({
         error?: string;
         message?: string;
         resultImageDataUrl?: string;
+        provider?: TryOnProviderKind;
+        model?: string;
         elapsedMs?: number;
         timings?: TryOnTimings;
         freeTryOnCreditsRemaining?: number;
@@ -1277,7 +1288,7 @@ export function StudioWorkbench({
         const saved = await saveLocalTryOnResult(userId, {
           signature: `studio-${Date.now()}`,
           blob,
-          providerLabel: defaultTryOnProvider,
+          providerLabel: formatTryOnModelLabel(data.provider ?? defaultTryOnProvider, data.model),
           usedByok: Boolean(effectiveByokKey),
           slotSummary: snapshotEquippedList.map((e) => e.item.name).join(' · ').slice(0, 60),
         });
@@ -1344,6 +1355,9 @@ export function StudioWorkbench({
         showDiagnosisError('网络异常，试穿生成未完成，请稍后重试。', diagnoseTryOnError('UPSTREAM_NETWORK_ERROR', 502));
       }
     } finally {
+      if (activeTryOnSeqRef.current === reqSeq) {
+        activeTryOnSeqRef.current = null;
+      }
       if (tryOnAbortControllerRef.current === controller) {
         tryOnAbortControllerRef.current = null;
       }
@@ -2076,7 +2090,7 @@ export function StudioWorkbench({
           <div className="flex items-center gap-2 text-[11px]">
             {lastTryOnElapsedMs !== null && !isGenerating ? (
               <span
-                title={formatTryOnTimingsTooltip(lastTryOnTimings)}
+                title={lastTryOnTimings ? formatTryOnTimingsTooltip(lastTryOnTimings) : undefined}
                 className={`rounded-full bg-zinc-100 px-2.5 py-0.5 tabular-nums font-medium text-zinc-600 ${
                   lastTryOnTimings ? 'cursor-help' : ''
                 }`}
@@ -2199,7 +2213,7 @@ export function StudioWorkbench({
                         <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-200/80">
                           <div
                             className="h-full rounded-full bg-[#5c7da8] transition-all duration-150"
-                            style={{ width: `${stage.pct}%` }}
+                            style={{ width: `${stage.percent}%` }}
                           />
                         </div>
                         <div className="text-[11px] font-medium text-zinc-600">{stage.label}</div>
@@ -2333,9 +2347,10 @@ export function StudioWorkbench({
               type="button"
               role="radio"
               aria-checked={speedMode === 'fast'}
+              disabled={isGenerating}
               title="优先极速模型"
               onClick={() => setSpeedMode('fast')}
-              className={`rounded-lg px-2.5 py-1.5 font-semibold transition ${
+              className={`rounded-lg px-2.5 py-1.5 font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
                 speedMode === 'fast'
                   ? 'bg-white text-zinc-900 shadow-xs'
                   : 'text-zinc-500 hover:text-zinc-800'
@@ -2347,9 +2362,10 @@ export function StudioWorkbench({
               type="button"
               role="radio"
               aria-checked={speedMode === 'quality'}
+              disabled={isGenerating}
               title="旗舰 Pro 画质"
               onClick={() => setSpeedMode('quality')}
-              className={`rounded-lg px-2.5 py-1.5 font-semibold transition ${
+              className={`rounded-lg px-2.5 py-1.5 font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
                 speedMode === 'quality'
                   ? 'bg-white text-zinc-900 shadow-xs'
                   : 'text-zinc-500 hover:text-zinc-800'
