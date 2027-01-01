@@ -38,8 +38,8 @@ export function parseTryOnProviderEnv(raw?: string | null): TryOnProviderKind {
 }
 
 export function getDailyLiveTryOnCap(): number {
-  const parsed = Number.parseInt(process.env.DAILY_LIVE_TRYON_CAP ?? '30', 10);
-  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 10000) return 30;
+  const parsed = Number.parseInt(process.env.DAILY_LIVE_TRYON_CAP ?? '300', 10);
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 10000) return 300;
   return parsed;
 }
 

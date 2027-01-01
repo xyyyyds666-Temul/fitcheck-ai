@@ -76,7 +76,7 @@ npm run dev
 | `TRYON_VOLCENGINE_MODEL` | `doubao-seedream-5-0-pro-260628` | 否 | 火山方舟 Seedream 模型 ID |
 | `TRYON_IMAGE_SIZE` | `1024x1536` | 否 | 火山方舟生图分辨率白名单（`1024x1536` \| `1024x1024` \| `1536x2048` \| `2K`） |
 | `TRYON_TIMEOUT_MS` | `90000` | 否 | 试穿与专属模特上游请求超时（毫秒，有效范围 `10000`~`180000`；越界或非法值回退默认 `90000`） |
-| `DAILY_LIVE_TRYON_CAP` | `30` | 否 | 全局每日实模试穿/模特生成调用硬上限（公开内测建议 `<= 5`） |
+| `DAILY_LIVE_TRYON_CAP` | `300` | 否 | 全局每日实模试穿/模特生成调用硬上限（公开内测建议按预算下调） |
 | `DAILY_LIVE_VLM_CAP` | `200` | 否 | 全局每日实模多模态识衣/文本推荐调用硬上限 |
 | `DAILY_FREE_TRYON_LIMIT` | `3` | 否 | 单账户每日免费试穿次数（按 `Asia/Shanghai` 自然日重置，实际扣减以此变量为准） |
 | `INITIAL_FREE_TRYON_CREDITS` | `3` | 否 | 注册时写入 `User.freeTryOnCredits` 的历史初始字段值（实际每日可用免费试穿次数由 `DAILY_FREE_TRYON_LIMIT` 决定） |
@@ -115,7 +115,7 @@ npx tsx scripts/load-test-smoke.mts
 
 ### 公网部署与成本护栏建议
 1. **严格配置 `APP_ORIGIN`**：反向代理或 HTTPS 公网部署时务必设为真实对外访问源（如 `https://your-domain.example`），避免同源 CSRF 校验误拒或失配。
-2. **收紧公共实模上限**：小规模内测建议将 `DAILY_LIVE_TRYON_CAP` 调低至 `<= 5`（默认本地模板为 `30`），防止公共试穿预算超支。
+2. **收紧公共实模上限**：小规模内测建议按预算调低 `DAILY_LIVE_TRYON_CAP`（默认本地模板为 `300`），防止公共试穿预算超支。
 3. **数据库演进路径**：本地与轻量单实例可使用 SQLite（务必挂载持久化磁盘并定期备份 `prisma/dev.db`）；正式多实例或高并发部署迁往托管 Postgres 时，**不能只改 `DATABASE_URL`**，须同步切换 `prisma/schema.prisma` 的 `provider = "postgresql"`、重新生成 Postgres 迁移脚本（当前 SQL 为 SQLite `DATETIME` 方言）并替换 `src/app/api/model-avatar/route.ts` 等处的 `INSERT OR IGNORE` 等 SQLite 专有 raw SQL，再执行 `npx prisma migrate deploy`。
 4. **探活与回滚**：
    - 健康检查探针指向 `GET /api/health`（返回 `200 {"status":"ok"}`，`Cache-Control: no-store`）。
