@@ -896,7 +896,7 @@ export function TryOnWorkbench({
     }
 
     if (!customAvatarDataUrl) {
-      setErrorMessage('请先在上方上传或生成专属试衣形象（仅存本机浏览器）。');
+      setErrorMessage('请先在「身材与衣橱记忆」或完成首次引导上传你的个人全身照（仅存本机浏览器）。');
       return;
     }
 

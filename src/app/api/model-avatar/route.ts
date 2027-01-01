@@ -39,6 +39,10 @@ const NO_STORE_HEADERS = {
   'Cache-Control': 'no-store, max-age=0',
 };
 
+function isModelAvatarEnabled(): boolean {
+  return process.env.MODEL_AVATAR_ENABLED?.trim().toLowerCase() === 'true';
+}
+
 function escapeXml(raw: string): string {
   return raw
     .replaceAll('&', '&amp;')
@@ -76,15 +80,15 @@ function buildMockModelAvatarSvgDataUrl(input: {
 async function tryAcquireSlot(scopeKey: string, maxLimit: number): Promise<boolean> {
   if (maxLimit <= 0) return false;
   const db = getPrismaClient();
-  const nowIso = new Date().toISOString();
+  const nowDate = new Date();
   await db.$executeRaw`
     INSERT INTO "LiveUsageCounter" ("scopeKey", "usedCount", "updatedAt")
-    VALUES (${scopeKey}, 0, ${nowIso})
+    VALUES (${scopeKey}, 0, ${nowDate})
     ON CONFLICT("scopeKey") DO NOTHING
   `;
   const affected = await db.$executeRaw`
     UPDATE "LiveUsageCounter"
-    SET "usedCount" = "usedCount" + 1, "updatedAt" = ${nowIso}
+    SET "usedCount" = "usedCount" + 1, "updatedAt" = ${nowDate}
     WHERE "scopeKey" = ${scopeKey} AND "usedCount" < ${maxLimit}
   `;
   return Number(affected) > 0;
@@ -92,11 +96,11 @@ async function tryAcquireSlot(scopeKey: string, maxLimit: number): Promise<boole
 
 async function releaseSlot(scopeKey: string): Promise<void> {
   const db = getPrismaClient();
-  const nowIso = new Date().toISOString();
+  const nowDate = new Date();
   await db.$executeRaw`
     UPDATE "LiveUsageCounter"
     SET "usedCount" = CASE WHEN "usedCount" > 0 THEN "usedCount" - 1 ELSE 0 END,
-        "updatedAt" = ${nowIso}
+        "updatedAt" = ${nowDate}
     WHERE "scopeKey" = ${scopeKey}
   `;
 }
@@ -139,6 +143,16 @@ export async function POST(request: Request) {
 
   const auth = await requireApiUser(request);
   if (auth.response) return auth.response;
+
+  if (!isModelAvatarEnabled()) {
+    return NextResponse.json(
+      {
+        error: 'MODEL_AVATAR_DISABLED',
+        message: '专属 AI 模特生成已关闭，请直接上传个人全身照作为试衣底座（零等待、不消耗每日试穿额度）。',
+      },
+      { status: 410, headers: NO_STORE_HEADERS },
+    );
+  }
 
   const parsed = await readBoundedJsonBody(request, MAX_MODEL_AVATAR_JSON_BYTES);
   if (!parsed.ok) return parsed.response;

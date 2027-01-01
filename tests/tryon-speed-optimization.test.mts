@@ -614,6 +614,8 @@ test('Review #11: computeTryOnCompressedDimensions boundaries, shared UI helpers
   );
 
   // 5. POST /api/model-avatar sends watermark: false
+  const prevModelAvatarEnabled = process.env.MODEL_AVATAR_ENABLED;
+  process.env.MODEL_AVATAR_ENABLED = 'true';
   process.env.TRYON_PROVIDER = 'volcengine';
   process.env.TRYON_VOLCENGINE_API_KEY = 'test-volc-avatar-watermark';
   process.env.DAILY_LIVE_TRYON_CAP = '10';
@@ -651,5 +653,7 @@ test('Review #11: computeTryOnCompressedDimensions boundaries, shared UI helpers
     assert.equal((capturedBody as Record<string, unknown>).watermark, false);
   } finally {
     globalThis.fetch = originalFetch;
+    if (prevModelAvatarEnabled === undefined) delete process.env.MODEL_AVATAR_ENABLED;
+    else process.env.MODEL_AVATAR_ENABLED = prevModelAvatarEnabled;
   }
 });

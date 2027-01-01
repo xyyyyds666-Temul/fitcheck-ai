@@ -41,6 +41,7 @@ function pngDataUrl(salt: string): string {
 }
 
 function resetEnv() {
+  delete process.env.MODEL_AVATAR_ENABLED;
   delete process.env.TRYON_PROVIDER;
   delete process.env.TRYON_VOLCENGINE_API_KEY;
   delete process.env.TRYON_DASHSCOPE_API_KEY;
@@ -127,286 +128,300 @@ after(async () => {
 });
 
 test('POST /api/model-avatar: contract validation, CSRF, content-type, mock SVG response, and zero image persistence', async () => {
-  const { user, sessionToken } = await registerAccount(
-    { username: 'day7_av_mock', email: 'day7_av_mock@example.com', password: 'Password123!' },
-    db,
-  );
-  const authCookie = `${SESSION_COOKIE_NAME}=${sessionToken}`;
-  const validPhoto = pngDataUrl('avatar-mock-photo');
+  const prevModelAvatarEnabled = process.env.MODEL_AVATAR_ENABLED;
+  process.env.MODEL_AVATAR_ENABLED = 'true';
+  try {
+    const { user, sessionToken } = await registerAccount(
+      { username: 'day7_av_mock', email: 'day7_av_mock@example.com', password: 'Password123!' },
+      db,
+    );
+    const authCookie = `${SESSION_COOKIE_NAME}=${sessionToken}`;
+    const validPhoto = pngDataUrl('avatar-mock-photo');
 
-  // 1) Unauthenticated -> 401
-  const unauthRes = await postModelAvatarRoute(
-    makeJsonRequest('http://localhost:3000/api/model-avatar', {
-      photoImageDataUrl: validPhoto,
-    }),
-  );
-  assert.equal(unauthRes.status, 401);
-  assert.equal(((await unauthRes.json()) as { error?: string }).error, 'UNAUTHORIZED');
-
-  // 2) Cross-origin CSRF mutation -> 403
-  const csrfRes = await postModelAvatarRoute(
-    makeJsonRequest(
-      'http://localhost:3000/api/model-avatar',
-      { photoImageDataUrl: validPhoto },
-      { origin: 'https://evil.example.com', cookie: authCookie },
-    ),
-  );
-  assert.equal(csrfRes.status, 403);
-
-  // 3) Wrong Content-Type -> 415
-  const wrongCtRes = await postModelAvatarRoute(
-    makeJsonRequest(
-      'http://localhost:3000/api/model-avatar',
-      '{}',
-      { contentType: 'text/plain', cookie: authCookie },
-    ),
-  );
-  assert.equal(wrongCtRes.status, 415);
-
-  // 4) Unexpected field -> 400 UNEXPECTED_FIELD
-  const unexpectedRes = await postModelAvatarRoute(
-    makeJsonRequest(
-      'http://localhost:3000/api/model-avatar',
-      { photoImageDataUrl: validPhoto, evilExtra: 1 },
-      { cookie: authCookie },
-    ),
-  );
-  assert.equal(unexpectedRes.status, 400);
-  assert.equal(((await unexpectedRes.json()) as { error?: string }).error, 'UNEXPECTED_FIELD');
-
-  // 5) Invalid image -> 400
-  const badImgRes = await postModelAvatarRoute(
-    makeJsonRequest(
-      'http://localhost:3000/api/model-avatar',
-      { photoImageDataUrl: 'data:text/plain;base64,aGVsbG8=' },
-      { cookie: authCookie },
-    ),
-  );
-  assert.equal(badImgRes.status, 400);
-
-  // 6) Malformed byokApiKey -> 400 INVALID_BYOK_KEY
-  const badByokRes = await postModelAvatarRoute(
-    makeJsonRequest(
-      'http://localhost:3000/api/model-avatar',
-      { photoImageDataUrl: validPhoto, byokApiKey: 'short' },
-      { cookie: authCookie },
-    ),
-  );
-  assert.equal(badByokRes.status, 400);
-  assert.equal(((await badByokRes.json()) as { error?: string }).error, 'INVALID_BYOK_KEY');
-
-  // 7) Mock mode -> 200 with valid SVG data URL and zero DB image persistence
-  const okRes = await postModelAvatarRoute(
-    makeJsonRequest(
-      'http://localhost:3000/api/model-avatar',
-      {
+    // 1) Unauthenticated -> 401
+    const unauthRes = await postModelAvatarRoute(
+      makeJsonRequest('http://localhost:3000/api/model-avatar', {
         photoImageDataUrl: validPhoto,
-        heightCm: 168,
-        weightKg: 54,
-        bodyShape: '梨形',
-      },
-      { cookie: authCookie },
-    ),
-  );
-  assert.equal(okRes.status, 200);
-  const okBody = (await okRes.json()) as {
-    ok: boolean;
-    modelImageDataUrl: string;
-    provider: string;
-    usedByok: boolean;
-  };
-  assert.equal(okBody.ok, true);
-  assert.equal(okBody.provider, 'mock');
-  assert.equal(okBody.usedByok, false);
-  assert.ok(okBody.modelImageDataUrl.startsWith('data:image/svg+xml;base64,'));
+      }),
+    );
+    assert.equal(unauthRes.status, 401);
+    assert.equal(((await unauthRes.json()) as { error?: string }).error, 'UNAUTHORIZED');
 
-  // Confirm no image data/base64 persisted in DB records for this user
-  const persistedUser = await db.user.findUnique({ where: { id: user.id } });
-  const serializedUser = JSON.stringify(persistedUser);
-  assert.doesNotMatch(serializedUser, /data:image\//);
-  assert.equal(await db.garmentAnalysis.count({ where: { userId: user.id } }), 0);
-  assert.equal(await db.tryOnLook.count({ where: { userId: user.id } }), 0);
+    // 2) Cross-origin CSRF mutation -> 403
+    const csrfRes = await postModelAvatarRoute(
+      makeJsonRequest(
+        'http://localhost:3000/api/model-avatar',
+        { photoImageDataUrl: validPhoto },
+        { origin: 'https://evil.example.com', cookie: authCookie },
+      ),
+    );
+    assert.equal(csrfRes.status, 403);
+
+    // 3) Wrong Content-Type -> 415
+    const wrongCtRes = await postModelAvatarRoute(
+      makeJsonRequest(
+        'http://localhost:3000/api/model-avatar',
+        '{}',
+        { contentType: 'text/plain', cookie: authCookie },
+      ),
+    );
+    assert.equal(wrongCtRes.status, 415);
+
+    // 4) Unexpected field -> 400 UNEXPECTED_FIELD
+    const unexpectedRes = await postModelAvatarRoute(
+      makeJsonRequest(
+        'http://localhost:3000/api/model-avatar',
+        { photoImageDataUrl: validPhoto, evilExtra: 1 },
+        { cookie: authCookie },
+      ),
+    );
+    assert.equal(unexpectedRes.status, 400);
+    assert.equal(((await unexpectedRes.json()) as { error?: string }).error, 'UNEXPECTED_FIELD');
+
+    // 5) Invalid image -> 400
+    const badImgRes = await postModelAvatarRoute(
+      makeJsonRequest(
+        'http://localhost:3000/api/model-avatar',
+        { photoImageDataUrl: 'data:text/plain;base64,aGVsbG8=' },
+        { cookie: authCookie },
+      ),
+    );
+    assert.equal(badImgRes.status, 400);
+
+    // 6) Malformed byokApiKey -> 400 INVALID_BYOK_KEY
+    const badByokRes = await postModelAvatarRoute(
+      makeJsonRequest(
+        'http://localhost:3000/api/model-avatar',
+        { photoImageDataUrl: validPhoto, byokApiKey: 'short' },
+        { cookie: authCookie },
+      ),
+    );
+    assert.equal(badByokRes.status, 400);
+    assert.equal(((await badByokRes.json()) as { error?: string }).error, 'INVALID_BYOK_KEY');
+
+    // 7) Mock mode -> 200 with valid SVG data URL and zero DB image persistence
+    const okRes = await postModelAvatarRoute(
+      makeJsonRequest(
+        'http://localhost:3000/api/model-avatar',
+        {
+          photoImageDataUrl: validPhoto,
+          heightCm: 168,
+          weightKg: 54,
+          bodyShape: '梨形',
+        },
+        { cookie: authCookie },
+      ),
+    );
+    assert.equal(okRes.status, 200);
+    const okBody = (await okRes.json()) as {
+      ok: boolean;
+      modelImageDataUrl: string;
+      provider: string;
+      usedByok: boolean;
+    };
+    assert.equal(okBody.ok, true);
+    assert.equal(okBody.provider, 'mock');
+    assert.equal(okBody.usedByok, false);
+    assert.ok(okBody.modelImageDataUrl.startsWith('data:image/svg+xml;base64,'));
+
+    // Confirm no image data/base64 persisted in DB records for this user
+    const persistedUser = await db.user.findUnique({ where: { id: user.id } });
+    const serializedUser = JSON.stringify(persistedUser);
+    assert.doesNotMatch(serializedUser, /data:image\//);
+    assert.equal(await db.garmentAnalysis.count({ where: { userId: user.id } }), 0);
+    assert.equal(await db.tryOnLook.count({ where: { userId: user.id } }), 0);
+  } finally {
+    if (prevModelAvatarEnabled === undefined) delete process.env.MODEL_AVATAR_ENABLED;
+    else process.env.MODEL_AVATAR_ENABLED = prevModelAvatarEnabled;
+  }
 });
 
 test('POST /api/model-avatar live mode: inflight lock, billing rollback vs timeout retention, per-user & global caps, no key leak', async () => {
-  const serverKey = 'sk-server-avatar-secret-99999';
-  const byokKey = 'sk-user-byok-avatar-secret-88888';
-  const dayKey = formatShanghaiDayKey();
+  const prevModelAvatarEnabled = process.env.MODEL_AVATAR_ENABLED;
+  process.env.MODEL_AVATAR_ENABLED = 'true';
+  try {
+    const serverKey = 'sk-server-avatar-secret-99999';
+    const byokKey = 'sk-user-byok-avatar-secret-88888';
+    const dayKey = formatShanghaiDayKey();
 
-  process.env.TRYON_PROVIDER = 'volcengine';
-  process.env.TRYON_VOLCENGINE_API_KEY = serverKey;
-  process.env.DAILY_LIVE_TRYON_CAP = '20';
+    process.env.TRYON_PROVIDER = 'volcengine';
+    process.env.TRYON_VOLCENGINE_API_KEY = serverKey;
+    process.env.DAILY_LIVE_TRYON_CAP = '20';
 
-  const { user: alice, sessionToken: aliceToken } = await registerAccount(
-    { username: 'day7_av_live_a', email: 'day7_av_live_a@example.com', password: 'Password123!' },
-    db,
-  );
-  const aliceCookie = `${SESSION_COOKIE_NAME}=${aliceToken}`;
-  const aliceScope = avatarUserScopeKey(alice.email, dayKey);
-  const validPhoto = pngDataUrl('avatar-live-photo');
-
-  // 1) Concurrent duplicate request from same user hits 429 GENERATION_IN_FLIGHT
-  let releaseUpstream!: () => void;
-  const upstreamGate = new Promise<void>((resolve) => {
-    releaseUpstream = resolve;
-  });
-  let notifyFetchStarted!: () => void;
-  const fetchStarted = new Promise<void>((resolve) => {
-    notifyFetchStarted = resolve;
-  });
-
-  globalThis.fetch = async () => {
-    notifyFetchStarted();
-    await upstreamGate;
-    return new Response(
-      JSON.stringify({ data: [{ b64_json: BASE_PNG.toString('base64') }] }),
-      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    const { user: alice, sessionToken: aliceToken } = await registerAccount(
+      { username: 'day7_av_live_a', email: 'day7_av_live_a@example.com', password: 'Password123!' },
+      db,
     );
-  };
+    const aliceCookie = `${SESSION_COOKIE_NAME}=${aliceToken}`;
+    const aliceScope = avatarUserScopeKey(alice.email, dayKey);
+    const validPhoto = pngDataUrl('avatar-live-photo');
 
-  const firstPromise = postModelAvatarRoute(
-    makeJsonRequest(
-      'http://localhost:3000/api/model-avatar',
-      { photoImageDataUrl: validPhoto },
-      { cookie: aliceCookie },
-    ),
-  );
-  await fetchStarted;
+    // 1) Concurrent duplicate request from same user hits 429 GENERATION_IN_FLIGHT
+    let releaseUpstream!: () => void;
+    const upstreamGate = new Promise<void>((resolve) => {
+      releaseUpstream = resolve;
+    });
+    let notifyFetchStarted!: () => void;
+    const fetchStarted = new Promise<void>((resolve) => {
+      notifyFetchStarted = resolve;
+    });
 
-  const duplicateRes = await postModelAvatarRoute(
-    makeJsonRequest(
-      'http://localhost:3000/api/model-avatar',
-      { photoImageDataUrl: validPhoto },
-      { cookie: aliceCookie },
-    ),
-  );
-  assert.equal(duplicateRes.status, 429);
-  assert.equal(
-    ((await duplicateRes.json()) as { error?: string }).error,
-    'GENERATION_IN_FLIGHT',
-  );
+    globalThis.fetch = async () => {
+      notifyFetchStarted();
+      await upstreamGate;
+      return new Response(
+        JSON.stringify({ data: [{ b64_json: BASE_PNG.toString('base64') }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
 
-  releaseUpstream();
-  const firstRes = await firstPromise;
-  assert.equal(firstRes.status, 200);
-  const firstBody = (await firstRes.json()) as { provider: string; modelImageDataUrl: string };
-  assert.equal(firstBody.provider, 'volcengine');
-  assert.ok(firstBody.modelImageDataUrl.startsWith('data:image/png;base64,'));
-
-  // Counter is now 1 for alice
-  assert.equal(
-    (await db.liveUsageCounter.findUnique({ where: { scopeKey: aliceScope } }))?.usedCount,
-    1,
-  );
-
-  // 2) Upstream 401 (explicitly unbilled) rolls back daily counter slot and never leaks server key
-  globalThis.fetch = async () =>
-    new Response(JSON.stringify({ error: `bad key ${serverKey}` }), { status: 401 });
-
-  const unbilledRes = await postModelAvatarRoute(
-    makeJsonRequest(
-      'http://localhost:3000/api/model-avatar',
-      { photoImageDataUrl: validPhoto },
-      { cookie: aliceCookie },
-    ),
-  );
-  assert.equal(unbilledRes.status, 401);
-  const unbilledText = await unbilledRes.text();
-  assert.equal(unbilledText.includes(serverKey), false, 'Response must never leak server API key');
-  assert.equal(
-    (await db.liveUsageCounter.findUnique({ where: { scopeKey: aliceScope } }))?.usedCount,
-    1,
-    'Unbilled 401 must roll back slot',
-  );
-
-  // BYOK 401 also never leaks user byokApiKey
-  globalThis.fetch = async () =>
-    new Response(JSON.stringify({ error: `bad key ${byokKey}` }), { status: 401 });
-
-  const byokFailRes = await postModelAvatarRoute(
-    makeJsonRequest(
-      'http://localhost:3000/api/model-avatar',
-      { photoImageDataUrl: validPhoto, byokApiKey: byokKey },
-      { cookie: aliceCookie },
-    ),
-  );
-  assert.equal(byokFailRes.status, 401);
-  const byokFailText = await byokFailRes.text();
-  assert.equal(byokFailText.includes(byokKey), false, 'Response must never leak user BYOK key');
-
-  // 3) AbortError timeout (billing uncertain) conservatively retains slot (1 -> 2)
-  globalThis.fetch = async () => {
-    const abortErr = new Error('The operation was aborted');
-    abortErr.name = 'AbortError';
-    throw abortErr;
-  };
-  const timeoutRes = await postModelAvatarRoute(
-    makeJsonRequest(
-      'http://localhost:3000/api/model-avatar',
-      { photoImageDataUrl: validPhoto },
-      { cookie: aliceCookie },
-    ),
-  );
-  assert.equal(timeoutRes.status, 504);
-  assert.equal(
-    ((await timeoutRes.json()) as { error?: string }).error,
-    'UPSTREAM_TIMEOUT',
-  );
-  assert.equal(
-    (await db.liveUsageCounter.findUnique({ where: { scopeKey: aliceScope } }))?.usedCount,
-    2,
-    'Timeout must conservatively retain daily counter slot',
-  );
-
-  // 4) Per-user daily limit of 5 enforced (already at 2 -> 3 more succeed, 6th returns 429)
-  globalThis.fetch = async () =>
-    new Response(
-      JSON.stringify({ data: [{ b64_json: BASE_PNG.toString('base64') }] }),
-      { status: 200, headers: { 'Content-Type': 'application/json' } },
-    );
-
-  for (let i = 0; i < 3; i += 1) {
-    const ok = await postModelAvatarRoute(
+    const firstPromise = postModelAvatarRoute(
       makeJsonRequest(
         'http://localhost:3000/api/model-avatar',
         { photoImageDataUrl: validPhoto },
         { cookie: aliceCookie },
       ),
     );
-    assert.equal(ok.status, 200);
-  }
-  const sixthRes = await postModelAvatarRoute(
-    makeJsonRequest(
-      'http://localhost:3000/api/model-avatar',
-      { photoImageDataUrl: validPhoto },
-      { cookie: aliceCookie },
-    ),
-  );
-  assert.equal(sixthRes.status, 429);
-  assert.equal(
-    ((await sixthRes.json()) as { error?: string }).error,
-    'DAILY_MODEL_AVATAR_LIMIT_REACHED',
-  );
+    await fetchStarted;
 
-  // 5) Global DAILY_LIVE_TRYON_CAP enforced across accounts
-  process.env.DAILY_LIVE_TRYON_CAP = '5'; // already used 5 global slots (1 ok + 1 timeout + 3 ok)
-  const { sessionToken: bobToken } = await registerAccount(
-    { username: 'day7_av_live_b', email: 'day7_av_live_b@example.com', password: 'Password123!' },
-    db,
-  );
-  const bobCookie = `${SESSION_COOKIE_NAME}=${bobToken}`;
-  const capRes = await postModelAvatarRoute(
-    makeJsonRequest(
-      'http://localhost:3000/api/model-avatar',
-      { photoImageDataUrl: validPhoto },
-      { cookie: bobCookie },
-    ),
-  );
-  assert.equal(capRes.status, 429);
-  assert.equal(
-    ((await capRes.json()) as { error?: string }).error,
-    'LIVE_TRYON_DAILY_CAP_REACHED',
-  );
+    const duplicateRes = await postModelAvatarRoute(
+      makeJsonRequest(
+        'http://localhost:3000/api/model-avatar',
+        { photoImageDataUrl: validPhoto },
+        { cookie: aliceCookie },
+      ),
+    );
+    assert.equal(duplicateRes.status, 429);
+    assert.equal(
+      ((await duplicateRes.json()) as { error?: string }).error,
+      'GENERATION_IN_FLIGHT',
+    );
+
+    releaseUpstream();
+    const firstRes = await firstPromise;
+    assert.equal(firstRes.status, 200);
+    const firstBody = (await firstRes.json()) as { provider: string; modelImageDataUrl: string };
+    assert.equal(firstBody.provider, 'volcengine');
+    assert.ok(firstBody.modelImageDataUrl.startsWith('data:image/png;base64,'));
+
+    // Counter is now 1 for alice
+    assert.equal(
+      (await db.liveUsageCounter.findUnique({ where: { scopeKey: aliceScope } }))?.usedCount,
+      1,
+    );
+
+    // 2) Upstream 401 (explicitly unbilled) rolls back daily counter slot and never leaks server key
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ error: `bad key ${serverKey}` }), { status: 401 });
+
+    const unbilledRes = await postModelAvatarRoute(
+      makeJsonRequest(
+        'http://localhost:3000/api/model-avatar',
+        { photoImageDataUrl: validPhoto },
+        { cookie: aliceCookie },
+      ),
+    );
+    assert.equal(unbilledRes.status, 401);
+    const unbilledText = await unbilledRes.text();
+    assert.equal(unbilledText.includes(serverKey), false, 'Response must never leak server API key');
+    assert.equal(
+      (await db.liveUsageCounter.findUnique({ where: { scopeKey: aliceScope } }))?.usedCount,
+      1,
+      'Unbilled 401 must roll back slot',
+    );
+
+    // BYOK 401 also never leaks user byokApiKey
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ error: `bad key ${byokKey}` }), { status: 401 });
+
+    const byokFailRes = await postModelAvatarRoute(
+      makeJsonRequest(
+        'http://localhost:3000/api/model-avatar',
+        { photoImageDataUrl: validPhoto, byokApiKey: byokKey },
+        { cookie: aliceCookie },
+      ),
+    );
+    assert.equal(byokFailRes.status, 401);
+    const byokFailText = await byokFailRes.text();
+    assert.equal(byokFailText.includes(byokKey), false, 'Response must never leak user BYOK key');
+
+    // 3) AbortError timeout (billing uncertain) conservatively retains slot (1 -> 2)
+    globalThis.fetch = async () => {
+      const abortErr = new Error('The operation was aborted');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    };
+    const timeoutRes = await postModelAvatarRoute(
+      makeJsonRequest(
+        'http://localhost:3000/api/model-avatar',
+        { photoImageDataUrl: validPhoto },
+        { cookie: aliceCookie },
+      ),
+    );
+    assert.equal(timeoutRes.status, 504);
+    assert.equal(
+      ((await timeoutRes.json()) as { error?: string }).error,
+      'UPSTREAM_TIMEOUT',
+    );
+    assert.equal(
+      (await db.liveUsageCounter.findUnique({ where: { scopeKey: aliceScope } }))?.usedCount,
+      2,
+      'Timeout must conservatively retain daily counter slot',
+    );
+
+    // 4) Per-user daily limit of 5 enforced (already at 2 -> 3 more succeed, 6th returns 429)
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({ data: [{ b64_json: BASE_PNG.toString('base64') }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+
+    for (let i = 0; i < 3; i += 1) {
+      const ok = await postModelAvatarRoute(
+        makeJsonRequest(
+          'http://localhost:3000/api/model-avatar',
+          { photoImageDataUrl: validPhoto },
+          { cookie: aliceCookie },
+        ),
+      );
+      assert.equal(ok.status, 200);
+    }
+    const sixthRes = await postModelAvatarRoute(
+      makeJsonRequest(
+        'http://localhost:3000/api/model-avatar',
+        { photoImageDataUrl: validPhoto },
+        { cookie: aliceCookie },
+      ),
+    );
+    assert.equal(sixthRes.status, 429);
+    assert.equal(
+      ((await sixthRes.json()) as { error?: string }).error,
+      'DAILY_MODEL_AVATAR_LIMIT_REACHED',
+    );
+
+    // 5) Global DAILY_LIVE_TRYON_CAP enforced across accounts
+    process.env.DAILY_LIVE_TRYON_CAP = '5'; // already used 5 global slots (1 ok + 1 timeout + 3 ok)
+    const { sessionToken: bobToken } = await registerAccount(
+      { username: 'day7_av_live_b', email: 'day7_av_live_b@example.com', password: 'Password123!' },
+      db,
+    );
+    const bobCookie = `${SESSION_COOKIE_NAME}=${bobToken}`;
+    const capRes = await postModelAvatarRoute(
+      makeJsonRequest(
+        'http://localhost:3000/api/model-avatar',
+        { photoImageDataUrl: validPhoto },
+        { cookie: bobCookie },
+      ),
+    );
+    assert.equal(capRes.status, 429);
+    assert.equal(
+      ((await capRes.json()) as { error?: string }).error,
+      'LIVE_TRYON_DAILY_CAP_REACHED',
+    );
+  } finally {
+    if (prevModelAvatarEnabled === undefined) delete process.env.MODEL_AVATAR_ENABLED;
+    else process.env.MODEL_AVATAR_ENABLED = prevModelAvatarEnabled;
+  }
 });
 
 test('Protected route auth matrix: no-cookie requests return 401 UNAUTHORIZED', async () => {

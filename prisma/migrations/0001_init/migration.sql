@@ -1,46 +1,53 @@
+-- CreateSchema
+CREATE SCHEMA IF NOT EXISTS "public";
+
 -- CreateTable
 CREATE TABLE "User" (
-    "id" TEXT NOT NULL PRIMARY KEY,
+    "id" TEXT NOT NULL,
     "username" TEXT NOT NULL,
     "email" TEXT NOT NULL,
     "passwordHash" TEXT NOT NULL,
     "freeTryOnCredits" INTEGER NOT NULL DEFAULT 3,
     "privacyMode" TEXT NOT NULL DEFAULT 'L1_PRESET',
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updatedAt" DATETIME NOT NULL
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL,
+
+    CONSTRAINT "User_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
 CREATE TABLE "Session" (
-    "id" TEXT NOT NULL PRIMARY KEY,
+    "id" TEXT NOT NULL,
     "tokenHash" TEXT NOT NULL,
     "userId" TEXT NOT NULL,
-    "expiresAt" DATETIME NOT NULL,
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT "Session_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+    "expiresAt" TIMESTAMP(3) NOT NULL,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "Session_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
 CREATE TABLE "BodyProfile" (
-    "id" TEXT NOT NULL PRIMARY KEY,
+    "id" TEXT NOT NULL,
     "userId" TEXT NOT NULL,
-    "heightCm" REAL NOT NULL,
-    "weightKg" REAL NOT NULL,
-    "chestCm" REAL,
-    "waistCm" REAL,
-    "hipCm" REAL,
-    "shoulderCm" REAL,
+    "heightCm" DOUBLE PRECISION NOT NULL,
+    "weightKg" DOUBLE PRECISION NOT NULL,
+    "chestCm" DOUBLE PRECISION,
+    "waistCm" DOUBLE PRECISION,
+    "hipCm" DOUBLE PRECISION,
+    "shoulderCm" DOUBLE PRECISION,
     "bodyShape" TEXT,
     "skinTone" TEXT,
     "presetAvatarId" TEXT NOT NULL DEFAULT 'female-standard-m',
     "styleMemoryJson" TEXT NOT NULL DEFAULT '{"liked":[],"avoid":[]}',
-    "updatedAt" DATETIME NOT NULL,
-    CONSTRAINT "BodyProfile_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+    "updatedAt" TIMESTAMP(3) NOT NULL,
+
+    CONSTRAINT "BodyProfile_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
 CREATE TABLE "WardrobeItem" (
-    "id" TEXT NOT NULL PRIMARY KEY,
+    "id" TEXT NOT NULL,
     "userId" TEXT NOT NULL,
     "name" TEXT NOT NULL,
     "category" TEXT NOT NULL,
@@ -48,46 +55,51 @@ CREATE TABLE "WardrobeItem" (
     "fitStyle" TEXT NOT NULL,
     "season" TEXT,
     "summaryText" TEXT NOT NULL,
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT "WardrobeItem_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "WardrobeItem_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
 CREATE TABLE "GarmentAnalysis" (
-    "id" TEXT NOT NULL PRIMARY KEY,
+    "id" TEXT NOT NULL,
     "userId" TEXT NOT NULL,
     "imageSha256" TEXT NOT NULL,
     "title" TEXT,
     "platformTag" TEXT,
-    "priceCny" REAL,
+    "priceCny" DOUBLE PRECISION,
     "category" TEXT NOT NULL,
     "parsedSpecsJson" TEXT NOT NULL,
     "fitReportJson" TEXT NOT NULL,
     "wardrobeScore" INTEGER NOT NULL DEFAULT 0,
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT "GarmentAnalysis_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "GarmentAnalysis_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
 CREATE TABLE "TryOnLook" (
-    "id" TEXT NOT NULL PRIMARY KEY,
+    "id" TEXT NOT NULL,
     "userId" TEXT NOT NULL,
     "title" TEXT NOT NULL,
     "slotsJson" TEXT NOT NULL,
     "localImageKey" TEXT NOT NULL,
     "pkGroupName" TEXT,
-    "priceCny" REAL,
+    "priceCny" DOUBLE PRECISION,
     "platformTag" TEXT,
     "isFavorite" BOOLEAN NOT NULL DEFAULT false,
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT "TryOnLook_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "TryOnLook_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
 CREATE TABLE "LiveUsageCounter" (
-    "scopeKey" TEXT NOT NULL PRIMARY KEY,
+    "scopeKey" TEXT NOT NULL,
     "usedCount" INTEGER NOT NULL DEFAULT 0,
-    "updatedAt" DATETIME NOT NULL
+    "updatedAt" TIMESTAMP(3) NOT NULL,
+
+    CONSTRAINT "LiveUsageCounter_pkey" PRIMARY KEY ("scopeKey")
 );
 
 -- CreateIndex
@@ -122,4 +134,19 @@ CREATE INDEX "TryOnLook_userId_isFavorite_idx" ON "TryOnLook"("userId", "isFavor
 
 -- CreateIndex
 CREATE INDEX "LiveUsageCounter_updatedAt_idx" ON "LiveUsageCounter"("updatedAt");
+
+-- AddForeignKey
+ALTER TABLE "Session" ADD CONSTRAINT "Session_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "BodyProfile" ADD CONSTRAINT "BodyProfile_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "WardrobeItem" ADD CONSTRAINT "WardrobeItem_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "GarmentAnalysis" ADD CONSTRAINT "GarmentAnalysis_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "TryOnLook" ADD CONSTRAINT "TryOnLook_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 

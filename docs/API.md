@@ -9,6 +9,7 @@
 
 ## 全局通用约定
 
+- **数据库与迁移**：PostgreSQL（Prisma 6），运行时连接串通过 `DATABASE_URL` 配置（Transaction Pooler），迁移直连串通过 `DIRECT_URL` 配置（Session / Direct 连接，切勿加 `pgbouncer=true`）；迁移基线包含 `0001_init` 与 `0002_enable_rls`（全表启用 RLS）。
 - **认证机制**：除免登录白名单接口（`GET /api/health`、`POST /api/auth/register`、`POST /api/auth/login`、`POST /api/auth/logout`）外，其余 `/api/*` 接口均通过 `requireApiUser` 校验 HttpOnly Cookie（`fitcheck_session`）。未登录统一返回 `401`：
   ```json
   { "error": "UNAUTHORIZED", "message": "请先登录个人账号后再使用该功能" }
@@ -361,8 +362,15 @@
 
 ## 七、专属试衣模特生成接口（已落地，契约冻结）
 
-### `POST /api/model-avatar`（需登录，同源 JSON ≤ 10MB）
-- **用途**：基于用户本地上传的个人参考照片与基础身材参数，生成一张干净的全身标准专属试衣模特照（仅返回 Data URL 由浏览器存入本机 `IndexedDB`，服务端零落盘）。
+### `POST /api/model-avatar`（需登录，同源 JSON ≤ 10MB；**默认关闭**）
+- **默认开关 `MODEL_AVATAR_ENABLED`**：默认值为 `"false"`（校验时会 `trim().toLowerCase() === "true"`）。在通过 CSRF 同源校验（`403`）与登录鉴权（`401`）后，若未开启，直接短路返回 `410 MODEL_AVATAR_DISABLED`（`Cache-Control: no-store, max-age=0`），**不读取请求体、不预扣额度、不获取并发锁**：
+  ```json
+  {
+    "error": "MODEL_AVATAR_DISABLED",
+    "message": "专属 AI 模特生成已关闭，请直接上传个人全身照作为试衣底座（零等待、不消耗每日试穿额度）。"
+  }
+  ```
+- **用途**（仅当显式设置 `MODEL_AVATAR_ENABLED="true"` 时启用）：基于用户本地上传的个人参考照片与基础身材参数，生成一张干净的全身标准专属试衣模特照（仅返回 Data URL 由浏览器存入本机 `IndexedDB`，服务端零落盘）。
 - **认证与 CSRF 防护**：
   - 需通过 `requireApiUser` 校验 HttpOnly `fitcheck_session` Cookie（未登录返回 `401 UNAUTHORIZED`）。
   - 调用 `verifySameOriginMutation(request, { requireJsonContentType: true })` 校验同源与 `application/json` 请求头（不通过返回 `403` / `415 UNSUPPORTED_MEDIA_TYPE`）。
@@ -405,6 +413,7 @@
   - `400`：`UNEXPECTED_FIELD`、`INVALID_BYOK_KEY`、`INVALID_IMAGE_DATA`、`INVALID_DATA_URL`、`UNSUPPORTED_IMAGE_MIME`、`CORRUPT_BASE64`、`IMAGE_TOO_SMALL`、`INVALID_IMAGE_MAGIC`、`IMAGE_MIME_MISMATCH`、`UNSAFE_IMAGE_DIMENSIONS`、`INVALID_JSON`、`INVALID_PAYLOAD`、`READ_BODY_FAILED`；
   - `401`：`UNAUTHORIZED`（未登录）、`UPSTREAM_AUTH_FAILED`（火山方舟 Key 无效或未开通 Seedream）；
   - `403`：CSRF 同源校验拒绝；
+  - `410`：`MODEL_AVATAR_DISABLED`（默认关闭，需显式设置 `MODEL_AVATAR_ENABLED="true"` 才启用）；
   - `413`：`PAYLOAD_TOO_LARGE`（请求体超 10MB）、`IMAGE_TOO_LARGE`（单张图片超上限）；
   - `415`：`UNSUPPORTED_MEDIA_TYPE`；
   - `429`：`GENERATION_IN_FLIGHT`、`DAILY_MODEL_AVATAR_LIMIT_REACHED`、`LIVE_TRYON_DAILY_CAP_REACHED`、`UPSTREAM_RATE_LIMITED`；

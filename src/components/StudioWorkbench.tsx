@@ -1080,7 +1080,7 @@ export function StudioWorkbench({
     setSaveNotice(null);
 
     if (!avatarDataUrl) {
-      showDiagnosisError('请先在「身材与衣橱记忆」或完成首次引导上传/生成专属试衣形象。', null);
+      showDiagnosisError('请先在「身材与衣橱记忆」或完成首次引导上传你的个人全身照。', null);
       return;
     }
     if (equippedList.length === 0) {

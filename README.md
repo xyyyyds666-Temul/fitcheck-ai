@@ -40,11 +40,8 @@ cp .env.example .env
 # 2. 安装依赖
 npm install
 
-# 3. 初始化 / 升级本地 SQLite 数据库（基于 Prisma 迁移历史）
+# 3. 初始化 / 升级 PostgreSQL 数据库（基于 Prisma 迁移历史，含全表 RLS）
 npx prisma migrate deploy
-# 若本地已有早期通过 `npm run db:push` 创建的 prisma/dev.db，
-# 首次接入迁移历史时先执行一次以下命令无损对齐，不会清空本地数据：
-# npx prisma migrate resolve --applied 0001_init
 
 # 4. 启动开发服务器
 npm run dev
@@ -60,7 +57,10 @@ npm run dev
 
 | 变量名 | 默认值 | 必填 | 用途说明 |
 | :--- | :--- | :--- | :--- |
-| `DATABASE_URL` | `file:./dev.db` | 是 | Prisma SQLite 数据库连接串（若切换托管 Postgres，须同步修改 `prisma/schema.prisma` provider、迁移脚本与 `INSERT OR IGNORE` 等 SQLite 专有 raw SQL） |
+| `DATABASE_URL` | PostgreSQL Pooler URI | 是 | Prisma PostgreSQL 运行时连接串（Supabase Transaction Pooler，建议附 `?pgbouncer=true&connection_limit=5`） |
+| `DIRECT_URL` | PostgreSQL 直连 / Session URI | 是 | Prisma 迁移专用连接串（Supabase Session Pooler 端口 `5432` 或直连） |
+| `TEST_DATABASE_URL` | PostgreSQL 测试库 URI | 跑 `npm test` 必填 | 隔离测试专用连接串（须为直连或 Session Pooler，严禁填 `:6543` 事务池；不会回退到 `DATABASE_URL`） |
+| `MODEL_AVATAR_ENABLED` | `false` | 否 | 是否启用 `/api/model-avatar` 专属 AI 模特生成（默认关闭返回 `410 MODEL_AVATAR_DISABLED`，引导直接上传全身照） |
 | `APP_ORIGIN` | `http://localhost:3000` | 公网必填 | 站点公开访问源，反向代理 / HTTPS 部署时用于严格同源 CSRF 校验 |
 | `VLM_PROVIDER` | `mock` | 否 | 多模态识衣与点评提供方：`mock` \| `zhipu` \| `dashscope` |
 | `ZHIPU_API_KEY` | `""` | `zhipu` 模式必填 | 智谱多模态识衣 / 二阶段点评 / 文本推荐 API Key（**仅识衣/点评/PK 推荐使用**） |
@@ -116,7 +116,7 @@ npx tsx scripts/load-test-smoke.mts
 ### 公网部署与成本护栏建议
 1. **严格配置 `APP_ORIGIN`**：反向代理或 HTTPS 公网部署时务必设为真实对外访问源（如 `https://your-domain.example`），避免同源 CSRF 校验误拒或失配。
 2. **收紧公共实模上限**：小规模内测建议按预算调低 `DAILY_LIVE_TRYON_CAP`（默认本地模板为 `300`），防止公共试穿预算超支。
-3. **数据库演进路径**：本地与轻量单实例可使用 SQLite（务必挂载持久化磁盘并定期备份 `prisma/dev.db`）；正式多实例或高并发部署迁往托管 Postgres 时，**不能只改 `DATABASE_URL`**，须同步切换 `prisma/schema.prisma` 的 `provider = "postgresql"`、重新生成 Postgres 迁移脚本（当前 SQL 为 SQLite `DATETIME` 方言）并替换 `src/app/api/model-avatar/route.ts` 等处的 `INSERT OR IGNORE` 等 SQLite 专有 raw SQL，再执行 `npx prisma migrate deploy`。
+3. **数据库与连接池**：已统一使用托管 **PostgreSQL（Supabase 免费档 + 全表 RLS）**，业务表与 `_prisma_migrations` 均默认开启 Row Level Security（无公开策略，默认拒绝 Data API）；运行时走 `DATABASE_URL`（Transaction Pooler），迁移走 `DIRECT_URL`（Session Pooler）。
 4. **探活与回滚**：
    - 健康检查探针指向 `GET /api/health`（返回 `200 {"status":"ok"}`，`Cache-Control: no-store`）。
    - 发布前保留上一版本构建产物或 Git Tag，并备份数据库；若上线后出现异常，立即回退应用镜像/版本并恢复对应数据库快照（注：`prisma/migrations/` 坚持向前兼容变更，不随意删改历史列）。
