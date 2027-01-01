@@ -2,11 +2,6 @@
 
 import { useRouter } from 'next/navigation';
 import { type DragEvent, useEffect, useRef, useState } from 'react';
-import {
-  type ErrorDiagnosisItem,
-  diagnoseTryOnError,
-  getUserByokKeys,
-} from '@/lib/byok-store';
 import { saveLocalAvatar } from '@/lib/idb-media';
 import { processLocalAvatarImage } from '@/lib/image-privacy';
 import { BODY_SHAPE_OPTIONS } from '@/lib/profile-shared';
@@ -36,11 +31,6 @@ function recommendSizeLabel(heightCm: number, weightKg: number): string {
   return 'XL';
 }
 
-async function dataUrlToBlob(dataUrl: string): Promise<Blob> {
-  const res = await fetch(dataUrl);
-  return res.blob();
-}
-
 function blobToDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -60,7 +50,7 @@ export function OnboardingWizardModal({
 }: OnboardingWizardModalProps) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
-  const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
+  const [step, setStep] = useState<1 | 2 | 3>(1);
 
   // Step 1: Uploaded local reference photo (IndexedDB only, never stored on server)
   const [photoDataUrl, setPhotoDataUrl] = useState<string | null>(null);
@@ -83,22 +73,14 @@ export function OnboardingWizardModal({
   const [hipCm, setHipCm] = useState('');
   const [shoulderCm, setShoulderCm] = useState('');
   const [bodyShape, setBodyShape] = useState('');
+
+  // Step 3: Personalized 6-dim priority ranking
   const [priorityRanking, setPriorityRanking] = useState<ScoreDimensionKey[]>([
     ...DEFAULT_PRIORITY_RANKING,
   ]);
   const [dimensionPreferences, setDimensionPreferences] = useState<DimensionPreferences>({});
   const [savingProfile, setSavingProfile] = useState(false);
-
-  // Step 3: Exclusive try-on model generation via Volcengine (default)
-  const [generating, setGenerating] = useState(false);
-  const [progress, setProgress] = useState(12);
-  const [generatedModelUrl, setGeneratedModelUrl] = useState<string | null>(null);
-  const [generatedProvider, setGeneratedProvider] = useState<string | null>(null);
-  const [generatedElapsedMs, setGeneratedElapsedMs] = useState<number | null>(null);
   const [stepError, setStepError] = useState<string | null>(null);
-  const [errorDiagnosis, setErrorDiagnosis] = useState<ErrorDiagnosisItem | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
-  const dismissedRef = useRef(false);
   const profileSavedRef = useRef(false);
 
   useEffect(() => {
@@ -113,17 +95,7 @@ export function OnboardingWizardModal({
     }
   }, [userId, hasBodyProfile]);
 
-  useEffect(() => {
-    if (!generating) return;
-    const timer = setInterval(() => {
-      setProgress((prev) => (prev < 88 ? prev + Math.max(2, Math.round((90 - prev) * 0.14)) : prev));
-    }, 650);
-    return () => clearInterval(timer);
-  }, [generating]);
-
   function handleDismiss() {
-    dismissedRef.current = true;
-    abortRef.current?.abort();
     try {
       localStorage.setItem(buildDismissKey(userId), '1');
     } catch {
@@ -139,7 +111,6 @@ export function OnboardingWizardModal({
   async function ingestPhotoFile(file: File | undefined) {
     if (!file) return;
     setStepError(null);
-    setErrorDiagnosis(null);
     setUploadingPhoto(true);
     try {
       const processed = await processLocalAvatarImage(file, {
@@ -188,7 +159,7 @@ export function OnboardingWizardModal({
     return { height: parsedHeight, weight: parsedWeight };
   }
 
-  async function saveProfileAndGenerateModel() {
+  async function saveProfileAndEnterWorkbench() {
     if (!photoDataUrl || !photoBlob) {
       setStepError('请先在第 1 步上传一张个人照片。');
       setStep(1);
@@ -202,10 +173,8 @@ export function OnboardingWizardModal({
     }
 
     setStepError(null);
-    setErrorDiagnosis(null);
     setSavingProfile(true);
     try {
-      // Persist body measurements & personalized 5-dim priority ranking to BodyProfile
       const profileRes = await fetch('/api/profile', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -235,7 +204,7 @@ export function OnboardingWizardModal({
         return;
       }
 
-      // Immediately save the uploaded original photo to local IndexedDB as safe fallback base
+      // Save the uploaded photo directly to local IndexedDB as the try-on avatar base (zero wait, zero quota).
       await saveLocalAvatar(userId, {
         mode: 'L3_FULL_LOCAL',
         blob: photoBlob,
@@ -243,130 +212,20 @@ export function OnboardingWizardModal({
         height: photoMeta?.height ?? 768,
       });
       profileSavedRef.current = true;
+
+      try {
+        localStorage.setItem(buildDismissKey(userId), '1');
+      } catch {
+        // Ignore restricted storage.
+      }
+      window.dispatchEvent(new CustomEvent('fitcheck:avatar-updated'));
+      setOpen(false);
+      router.refresh();
     } catch {
       setStepError('保存身材数据失败，请检查网络或浏览器存储权限。');
-      return;
     } finally {
       setSavingProfile(false);
     }
-
-    // Move to Step 4 and call Volcengine (default) to generate the exclusive try-on model
-    setStep(4);
-    await triggerModelGeneration(validated);
-  }
-
-  async function triggerModelGeneration(override?: { height: number; weight: number }) {
-    if (!photoDataUrl) return;
-    const effectiveHeight = override?.height ?? heightCm;
-    const effectiveWeight = override?.weight ?? weightKg;
-    setStepError(null);
-    setErrorDiagnosis(null);
-    setGenerating(true);
-    setProgress(15);
-
-    const controller = new AbortController();
-    abortRef.current = controller;
-
-    try {
-      const savedTryOn = getUserByokKeys(userId).tryon;
-      const res = await fetch('/api/model-avatar', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          photoImageDataUrl: photoDataUrl,
-          heightCm: effectiveHeight,
-          weightKg: effectiveWeight,
-          bodyShape: bodyShape.trim() || null,
-          ...(savedTryOn ? { byokApiKey: savedTryOn.apiKey } : {}),
-        }),
-        signal: controller.signal,
-      });
-      if (dismissedRef.current) return;
-      const data = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        error?: string;
-        message?: string;
-        modelImageDataUrl?: string;
-        provider?: string;
-        elapsedMs?: number;
-      };
-      if (!res.ok || !data.ok || !data.modelImageDataUrl) {
-        setStepError(
-          data.message ?? '专属试衣模特生成失败，你可以先使用刚才上传的原图作为默认形象。',
-        );
-        setErrorDiagnosis(diagnoseTryOnError(data.error, res.status));
-        return;
-      }
-
-      let blob: Blob;
-      let previewUrl = data.modelImageDataUrl;
-      if (data.modelImageDataUrl.startsWith('data:image/svg+xml')) {
-        // Rasterize mock SVG avatar to PNG so subsequent POST /api/tryon calls pass strict image MIME validation.
-        const rasterized = await new Promise<{ blob: Blob; dataUrl: string } | null>((resolve) => {
-          const img = new Image();
-          img.onload = () => {
-            try {
-              const canvas = document.createElement('canvas');
-              canvas.width = 512;
-              canvas.height = 768;
-              const ctx = canvas.getContext('2d');
-              if (!ctx) {
-                resolve(null);
-                return;
-              }
-              ctx.fillStyle = '#f7f5f2';
-              ctx.fillRect(0, 0, canvas.width, canvas.height);
-              ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-              const pngUrl = canvas.toDataURL('image/png');
-              canvas.toBlob(
-                (b) => resolve(b ? { blob: b, dataUrl: pngUrl } : null),
-                'image/png',
-              );
-            } catch {
-              resolve(null);
-            }
-          };
-          img.onerror = () => resolve(null);
-          img.src = data.modelImageDataUrl!;
-        });
-        if (!rasterized) {
-          setStepError('浏览器暂不支持将演示模特转换为 PNG，请点击下方先使用你上传的原图作为默认形象。');
-          return;
-        }
-        blob = rasterized.blob;
-        previewUrl = rasterized.dataUrl;
-      } else {
-        blob = await dataUrlToBlob(data.modelImageDataUrl);
-      }
-      if (dismissedRef.current) return;
-      await saveLocalAvatar(userId, {
-        mode: 'L3_FULL_LOCAL',
-        blob,
-        width: photoMeta?.width ?? 512,
-        height: photoMeta?.height ?? 768,
-      });
-
-      setProgress(100);
-      setGeneratedModelUrl(previewUrl);
-      setGeneratedProvider(data.provider === 'mock' ? 'Mock 演示模特' : '火山方舟 Seedream 5.0 Pro');
-      setGeneratedElapsedMs(typeof data.elapsedMs === 'number' ? data.elapsedMs : null);
-    } catch (err) {
-      if (dismissedRef.current || (err instanceof Error && err.name === 'AbortError')) return;
-      setStepError('网络异常，专属模特生成未完成。你可以重试或先使用上传原图。');
-    } finally {
-      setGenerating(false);
-    }
-  }
-
-  function handleFinishOnboarding() {
-    try {
-      localStorage.setItem(buildDismissKey(userId), '1');
-    } catch {
-      // Ignore restricted storage.
-    }
-    setOpen(false);
-    window.dispatchEvent(new CustomEvent('fitcheck:avatar-updated'));
-    router.refresh();
   }
 
   if (!open) return null;
@@ -392,7 +251,7 @@ export function OnboardingWizardModal({
             </span>
           </div>
           <p className="mt-1 text-[11px] text-zinc-500">
-            欢迎你，{username}！只需 4 步建立长期身材记忆、个性化评分权重与专属试衣模特（原图仅存本机浏览器）
+            欢迎你，{username}！只需 3 步建立长期身材记忆与个性化评分权重（原图仅存本机浏览器，零等待、不消耗每日试穿额度）
           </p>
 
           <div className="mt-4 flex flex-wrap items-center justify-center gap-x-2.5 gap-y-2 text-[11px] sm:mt-5 sm:gap-4 sm:text-xs">
@@ -401,7 +260,6 @@ export function OnboardingWizardModal({
                 { num: 1, label: '上传照片' },
                 { num: 2, label: '身材数据' },
                 { num: 3, label: '评分权重' },
-                { num: 4, label: '生成模特' },
               ] as const
             ).map((item, idx) => {
               const isDone = step > item.num;
@@ -426,7 +284,7 @@ export function OnboardingWizardModal({
                   >
                     {item.label}
                   </span>
-                  {idx < 3 ? <span className="ml-0.5 hidden h-px w-5 bg-zinc-200 sm:inline-block" /> : null}
+                  {idx < 2 ? <span className="ml-0.5 hidden h-px w-5 bg-zinc-200 sm:inline-block" /> : null}
                 </div>
               );
             })}
@@ -442,7 +300,7 @@ export function OnboardingWizardModal({
                   {photoDataUrl ? '照片已准备就绪' : '上传一张你的个人全身照'}
                 </h2>
                 <p className="mt-1 text-xs text-zinc-500">
-                  仅保存在你当前浏览器 IndexedDB，服务端零落盘；用于通过火山方舟生成专属试衣模特
+                  原图仅存本机浏览器 IndexedDB，直接作为试衣底座，零等待、不消耗每日试穿额度
                 </p>
               </div>
 
@@ -498,7 +356,7 @@ export function OnboardingWizardModal({
               <div className="text-center">
                 <h2 className="text-lg font-bold text-zinc-900">设置你的个人身材数据</h2>
                 <p className="mt-1 text-xs text-zinc-500">
-                  自动存入「身材与衣橱记忆」长期保存，后续可随时修改，用于精准测算尺码与生成模特比例
+                  自动存入「身材与衣橱记忆」长期保存，后续可随时修改；原图仅存本机浏览器，零等待、不消耗每日试穿额度
                 </p>
               </div>
 
@@ -674,65 +532,9 @@ export function OnboardingWizardModal({
             </div>
           ) : null}
 
-          {step === 4 ? (
-            <div className="space-y-5 py-2 text-center">
-              <div>
-                <h2 className="text-lg font-bold text-zinc-900">
-                  {generatedModelUrl
-                    ? '专属试衣模特已生成！'
-                    : generating
-                      ? '正在生成你的试衣模特'
-                      : '专属试衣模特生成'}
-                </h2>
-                <p className="mt-1 text-xs text-zinc-500">
-                  {generatedModelUrl
-                    ? `由 ${generatedProvider} 生成${generatedElapsedMs !== null ? `（耗时 ${(generatedElapsedMs / 1000).toFixed(1)}s）` : ''}，已自动存入「身材与衣橱记忆」与本机浏览器（后续可随时更换）`
-                    : generating
-                      ? '默认调用火山方舟 Seedream 5.0 Pro 生成，通常需要几秒到十几秒'
-                      : '可重试生成，或先用你上传的原图作为默认试衣形象'}
-                </p>
-              </div>
-
-              {generatedModelUrl ? (
-                <div className="mx-auto flex h-72 w-full max-w-xs items-center justify-center overflow-hidden rounded-2xl border border-emerald-200 bg-zinc-50 p-2 shadow-xs">
-                  <img
-                    src={generatedModelUrl}
-                    alt="已生成的专属试衣模特"
-                    className="h-full w-auto object-contain"
-                  />
-                </div>
-              ) : (
-                <div className="mx-auto max-w-sm space-y-4 py-4">
-                  <div className="mx-auto flex h-24 w-24 items-center justify-center rounded-full border-4 border-amber-100 bg-gradient-to-br from-amber-50 via-orange-50 to-zinc-100 shadow-inner">
-                    <div
-                      className={`h-14 w-14 rounded-full bg-gradient-to-br from-amber-200/80 to-orange-200/80 ${
-                        generating ? 'animate-pulse' : ''
-                      }`}
-                    />
-                  </div>
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-100">
-                    <div
-                      className="h-full rounded-full bg-zinc-900 transition-all duration-500"
-                      style={{ width: `${generating ? progress : stepError ? 0 : 100}%` }}
-                    />
-                  </div>
-                  {generating ? (
-                    <p className="text-[11px] text-zinc-500">正在基于你的参考照片与身材数据塑形...</p>
-                  ) : null}
-                </div>
-              )}
-            </div>
-          ) : null}
-
           {stepError ? (
             <div className="mt-4 space-y-1.5 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-left text-xs text-red-700">
               <div className="font-semibold">{stepError}</div>
-              {errorDiagnosis ? (
-                <div className="text-[11px] text-zinc-700">
-                  <strong>{errorDiagnosis.title}：</strong>
-                  {errorDiagnosis.fix}
-                </div>
-              ) : null}
             </div>
           ) : null}
         </div>
@@ -754,7 +556,6 @@ export function OnboardingWizardModal({
                 disabled={savingProfile}
                 onClick={() => {
                   setStepError(null);
-                  setErrorDiagnosis(null);
                   setStep(1);
                 }}
                 className="rounded-xl border border-zinc-300 bg-white px-4 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
@@ -769,7 +570,6 @@ export function OnboardingWizardModal({
                 disabled={savingProfile}
                 onClick={() => {
                   setStepError(null);
-                  setErrorDiagnosis(null);
                   setStep(2);
                 }}
                 className="rounded-xl border border-zinc-300 bg-white px-4 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
@@ -784,7 +584,6 @@ export function OnboardingWizardModal({
                 disabled={!photoDataUrl || uploadingPhoto}
                 onClick={() => {
                   setStepError(null);
-                  setErrorDiagnosis(null);
                   setStep(2);
                 }}
                 className="rounded-xl bg-zinc-900 px-5 py-2 text-xs font-semibold text-white hover:bg-zinc-800 disabled:opacity-40"
@@ -798,7 +597,6 @@ export function OnboardingWizardModal({
                 type="button"
                 onClick={() => {
                   setStepError(null);
-                  setErrorDiagnosis(null);
                   if (validateBodyMeasurements()) {
                     setStep(3);
                   }
@@ -813,39 +611,10 @@ export function OnboardingWizardModal({
               <button
                 type="button"
                 disabled={savingProfile}
-                onClick={() => void saveProfileAndGenerateModel()}
+                onClick={() => void saveProfileAndEnterWorkbench()}
                 className="rounded-xl bg-zinc-900 px-5 py-2 text-xs font-semibold text-white hover:bg-zinc-800 disabled:opacity-40"
               >
-                {savingProfile ? '正在保存档案...' : '生成我的专属模特'}
-              </button>
-            ) : null}
-
-            {step === 4 && !generating && !generatedModelUrl ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => void triggerModelGeneration()}
-                  className="rounded-xl border border-zinc-300 bg-white px-4 py-2 text-xs font-medium text-zinc-800 hover:bg-zinc-50"
-                >
-                  重试生成
-                </button>
-                <button
-                  type="button"
-                  onClick={handleFinishOnboarding}
-                  className="rounded-xl bg-zinc-900 px-5 py-2 text-xs font-semibold text-white hover:bg-zinc-800"
-                >
-                  先用上传原图开始
-                </button>
-              </>
-            ) : null}
-
-            {step === 4 && generatedModelUrl ? (
-              <button
-                type="button"
-                onClick={handleFinishOnboarding}
-                className="rounded-xl bg-zinc-900 px-5 py-2 text-xs font-semibold text-white hover:bg-zinc-800"
-              >
-                开始穿搭避雷 →
+                {savingProfile ? '正在保存档案...' : '完成并进入工作台'}
               </button>
             ) : null}
           </div>

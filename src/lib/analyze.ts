@@ -427,8 +427,6 @@ export function serializeGarmentAnalysis(row: GarmentAnalysis): SerializedGarmen
   };
 }
 
-const EPOCH_ZERO_ISO = '1970-01-01T00:00:00.000Z';
-
 /**
  * Errors where the upstream gateway explicitly rejected the request BEFORE running model inference
  * (or the TCP connection failed prior to receiving an HTTP response). Safe to refund reserved daily quota.
@@ -481,13 +479,13 @@ export async function getDailyLiveVlmUsageSnapshot(
 async function incrementDiagnosticCounter(
   db: PrismaClient,
   scopeKey: string,
-  nowIso: string,
+  nowDate: Date,
 ): Promise<void> {
   await db.$executeRaw`
     INSERT INTO "LiveUsageCounter" ("scopeKey", "usedCount", "updatedAt")
-    VALUES (${scopeKey}, 1, ${nowIso})
+    VALUES (${scopeKey}, 1, ${nowDate})
     ON CONFLICT("scopeKey") DO UPDATE
-    SET "usedCount" = "usedCount" + 1, "updatedAt" = ${nowIso}
+    SET "usedCount" = "LiveUsageCounter"."usedCount" + 1, "updatedAt" = ${nowDate}
   `.catch(() => {});
 }
 
@@ -495,17 +493,17 @@ async function tryAcquireAtomicCounterSlot(
   db: PrismaClient,
   scopeKey: string,
   limit: number,
-  nowIso: string,
+  nowDate: Date,
 ): Promise<boolean> {
   if (limit <= 0) return false;
   await db.$executeRaw`
     INSERT INTO "LiveUsageCounter" ("scopeKey", "usedCount", "updatedAt")
-    VALUES (${scopeKey}, 0, ${nowIso})
+    VALUES (${scopeKey}, 0, ${nowDate})
     ON CONFLICT("scopeKey") DO NOTHING
   `;
   const affected = await db.$executeRaw`
     UPDATE "LiveUsageCounter"
-    SET "usedCount" = "usedCount" + 1, "updatedAt" = ${nowIso}
+    SET "usedCount" = "usedCount" + 1, "updatedAt" = ${nowDate}
     WHERE "scopeKey" = ${scopeKey} AND "usedCount" < ${limit}
   `;
   return Number(affected) > 0;
@@ -514,12 +512,12 @@ async function tryAcquireAtomicCounterSlot(
 async function releaseAtomicCounterSlot(
   db: PrismaClient,
   scopeKey: string,
-  nowIso: string,
+  nowDate: Date,
 ): Promise<void> {
   await db.$executeRaw`
     UPDATE "LiveUsageCounter"
     SET "usedCount" = CASE WHEN "usedCount" > 0 THEN "usedCount" - 1 ELSE 0 END,
-        "updatedAt" = ${nowIso}
+        "updatedAt" = ${nowDate}
     WHERE "scopeKey" = ${scopeKey}
   `.catch(() => {});
 }
@@ -530,25 +528,27 @@ async function tryAcquireSlidingCooldownLock(
   nowMs: number,
   cooldownMs: number,
 ): Promise<boolean> {
-  const nowIso = new Date(nowMs).toISOString();
-  const thresholdIso = new Date(nowMs - cooldownMs).toISOString();
+  const nowDate = new Date(nowMs);
+  const thresholdDate = new Date(nowMs - cooldownMs);
+  const epochZero = new Date(0);
   await db.$executeRaw`
     INSERT INTO "LiveUsageCounter" ("scopeKey", "usedCount", "updatedAt")
-    VALUES (${cooldownKey}, 0, ${EPOCH_ZERO_ISO})
+    VALUES (${cooldownKey}, 0, ${epochZero})
     ON CONFLICT("scopeKey") DO NOTHING
   `;
   const affected = await db.$executeRaw`
     UPDATE "LiveUsageCounter"
-    SET "usedCount" = "usedCount" + 1, "updatedAt" = ${nowIso}
-    WHERE "scopeKey" = ${cooldownKey} AND "updatedAt" <= ${thresholdIso}
+    SET "usedCount" = "usedCount" + 1, "updatedAt" = ${nowDate}
+    WHERE "scopeKey" = ${cooldownKey} AND "updatedAt" <= ${thresholdDate}
   `;
   return Number(affected) > 0;
 }
 
 async function releaseSlidingCooldownLock(db: PrismaClient, cooldownKey: string): Promise<void> {
+  const epochZero = new Date(0);
   await db.$executeRaw`
     UPDATE "LiveUsageCounter"
-    SET "updatedAt" = ${EPOCH_ZERO_ISO}
+    SET "updatedAt" = ${epochZero}
     WHERE "scopeKey" = ${cooldownKey}
   `.catch(() => {});
 }
@@ -584,7 +584,7 @@ async function reserveServerFundedLiveVlmQuota(
   }
 
   const nowMs = Date.now();
-  const nowIso = new Date(nowMs).toISOString();
+  const nowDate = new Date(nowMs);
   const userHash = sha256Hex(`vlm-quota-user:${userId}`).slice(0, 20);
 
   const cooldownKey = `vlm:cooldown:${userHash}:${compositeSha256.slice(0, 24)}`;
@@ -613,7 +613,7 @@ async function reserveServerFundedLiveVlmQuota(
     db,
     userRateKey,
     PER_USER_LIVE_VLM_MAX_PER_MIN,
-    nowIso,
+    nowDate,
   );
   if (!acquiredRate) {
     await releaseSlidingCooldownLock(db, cooldownKey);
@@ -624,9 +624,9 @@ async function reserveServerFundedLiveVlmQuota(
     );
   }
 
-  const acquiredDaily = await tryAcquireAtomicCounterSlot(db, dailyKey, dailyCap, nowIso);
+  const acquiredDaily = await tryAcquireAtomicCounterSlot(db, dailyKey, dailyCap, nowDate);
   if (!acquiredDaily) {
-    await releaseAtomicCounterSlot(db, userRateKey, nowIso);
+    await releaseAtomicCounterSlot(db, userRateKey, nowDate);
     await releaseSlidingCooldownLock(db, cooldownKey);
     throw new VlmAnalyzerError(
       'LIVE_VLM_DAILY_CAP_REACHED',
@@ -636,10 +636,10 @@ async function reserveServerFundedLiveVlmQuota(
   }
 
   // Opportunistically prune transient rate/cooldown keys older than 48 hours without touching daily/diagnostic keys.
-  const staleCutoffIso = new Date(nowMs - 48 * 3600 * 1000).toISOString();
+  const staleCutoffDate = new Date(nowMs - 48 * 3600 * 1000);
   void db.$executeRaw`
     DELETE FROM "LiveUsageCounter"
-    WHERE "updatedAt" < ${staleCutoffIso}
+    WHERE "updatedAt" < ${staleCutoffDate}
       AND "scopeKey" NOT LIKE 'vlm:daily:%'
       AND "scopeKey" NOT LIKE 'vlm:confirmed:%'
       AND "scopeKey" NOT LIKE 'vlm:uncertain:%'
@@ -647,21 +647,21 @@ async function reserveServerFundedLiveVlmQuota(
 
   return {
     rollbackAllUnbilled: async () => {
-      const rollbackIso = new Date().toISOString();
-      await releaseAtomicCounterSlot(db, dailyKey, rollbackIso);
-      await releaseAtomicCounterSlot(db, userRateKey, rollbackIso);
+      const rollbackDate = new Date();
+      await releaseAtomicCounterSlot(db, dailyKey, rollbackDate);
+      await releaseAtomicCounterSlot(db, userRateKey, rollbackDate);
       await releaseSlidingCooldownLock(db, cooldownKey);
     },
     markBillingUncertainAndKeepDailySlot: async () => {
-      const stampIso = new Date().toISOString();
+      const stampDate = new Date();
       // Conservatively retain `dailyKey` reservation so total potentially-billed calls never exceed `DAILY_LIVE_VLM_CAP`,
       // record in `vlm:uncertain:YYYY-MM-DD`, and release only the per-image 30s cooldown lock so user can retry if cap remains.
-      await incrementDiagnosticCounter(db, uncertainKey, stampIso);
+      await incrementDiagnosticCounter(db, uncertainKey, stampDate);
       await releaseSlidingCooldownLock(db, cooldownKey);
     },
     markConfirmedSuccess: async () => {
-      const stampIso = new Date().toISOString();
-      await incrementDiagnosticCounter(db, confirmedKey, stampIso);
+      const stampDate = new Date();
+      await incrementDiagnosticCounter(db, confirmedKey, stampDate);
     },
   };
 }

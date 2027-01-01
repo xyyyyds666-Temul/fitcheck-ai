@@ -100,14 +100,17 @@ test('pk-recommend writes ISO-8601 updatedAt and shares vlm:daily:<shanghai-day>
   assert.equal(rec.source, 'live_llm');
 
   const todayKey = `vlm:daily:${formatShanghaiDayKey()}`;
-  const rawRows = await db.$queryRaw<Array<{ scopeKey: string; usedCount: number; updatedAtText: string }>>`
-    SELECT "scopeKey", "usedCount", CAST("updatedAt" AS TEXT) AS "updatedAtText"
+  const rawRows = await db.$queryRaw<
+    Array<{ scopeKey: string; usedCount: number; updatedAt: Date; updatedAtText: string }>
+  >`
+    SELECT "scopeKey", "usedCount", "updatedAt", CAST("updatedAt" AS TEXT) AS "updatedAtText"
     FROM "LiveUsageCounter"
     WHERE "scopeKey" = ${todayKey}
   `;
   assert.equal(rawRows.length, 1);
   assert.equal(rawRows[0].usedCount, 1);
-  assert.match(rawRows[0].updatedAtText, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+  assert.ok(rawRows[0].updatedAt instanceof Date && !Number.isNaN(rawRows[0].updatedAt.getTime()));
+  assert.match(rawRows[0].updatedAtText, /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z?$/);
 
   const snapshot = await getDailyLiveVlmUsageSnapshot(db);
   assert.equal(snapshot.reservedTotal, 1);

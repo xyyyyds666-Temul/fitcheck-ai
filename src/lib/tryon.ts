@@ -170,17 +170,17 @@ async function tryAcquireAtomicCounterSlot(
   db: PrismaClient,
   scopeKey: string,
   limit: number,
-  nowIso: string,
+  nowDate: Date,
 ): Promise<boolean> {
   if (limit <= 0) return false;
   await db.$executeRaw`
     INSERT INTO "LiveUsageCounter" ("scopeKey", "usedCount", "updatedAt")
-    VALUES (${scopeKey}, 0, ${nowIso})
+    VALUES (${scopeKey}, 0, ${nowDate})
     ON CONFLICT("scopeKey") DO NOTHING
   `;
   const affected = await db.$executeRaw`
     UPDATE "LiveUsageCounter"
-    SET "usedCount" = "usedCount" + 1, "updatedAt" = ${nowIso}
+    SET "usedCount" = "usedCount" + 1, "updatedAt" = ${nowDate}
     WHERE "scopeKey" = ${scopeKey} AND "usedCount" < ${limit}
   `;
   return Number(affected) > 0;
@@ -189,12 +189,12 @@ async function tryAcquireAtomicCounterSlot(
 async function releaseAtomicCounterSlot(
   db: PrismaClient,
   scopeKey: string,
-  nowIso: string,
+  nowDate: Date,
 ): Promise<void> {
   await db.$executeRaw`
     UPDATE "LiveUsageCounter"
     SET "usedCount" = CASE WHEN "usedCount" > 0 THEN "usedCount" - 1 ELSE 0 END,
-        "updatedAt" = ${nowIso}
+        "updatedAt" = ${nowDate}
     WHERE "scopeKey" = ${scopeKey}
   `.catch(() => {});
 }
@@ -202,13 +202,13 @@ async function releaseAtomicCounterSlot(
 async function incrementDiagnosticCounter(
   db: PrismaClient,
   scopeKey: string,
-  nowIso: string,
+  nowDate: Date,
 ): Promise<void> {
   await db.$executeRaw`
     INSERT INTO "LiveUsageCounter" ("scopeKey", "usedCount", "updatedAt")
-    VALUES (${scopeKey}, 1, ${nowIso})
+    VALUES (${scopeKey}, 1, ${nowDate})
     ON CONFLICT("scopeKey") DO UPDATE
-    SET "usedCount" = "usedCount" + 1, "updatedAt" = ${nowIso}
+    SET "usedCount" = "LiveUsageCounter"."usedCount" + 1, "updatedAt" = ${nowDate}
   `.catch(() => {});
 }
 
@@ -220,7 +220,7 @@ export async function runTryOnForUser(
   const startMs = Date.now();
   const db = options.db ?? getPrismaClient();
   const nowMs = options.nowMs ?? startMs;
-  const nowIso = new Date(nowMs).toISOString();
+  const nowDate = new Date(nowMs);
   const dayKey = formatShanghaiDayKey(nowMs);
 
   if (!rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) {
@@ -439,7 +439,7 @@ export async function runTryOnForUser(
   try {
     const quotaReserveStartMs = Date.now();
     if (!usingByok) {
-      reservedUserSlot = await tryAcquireAtomicCounterSlot(db, userScopeKey, dailyLimit, nowIso);
+      reservedUserSlot = await tryAcquireAtomicCounterSlot(db, userScopeKey, dailyLimit, nowDate);
       if (!reservedUserSlot) {
         throw new TryOnProviderError(
           'DAILY_FREE_TRYON_CREDITS_EXHAUSTED',
@@ -451,9 +451,9 @@ export async function runTryOnForUser(
 
       if (effectiveProvider !== 'mock') {
         const globalCap = getDailyLiveTryOnCap();
-        reservedGlobalSlot = await tryAcquireAtomicCounterSlot(db, globalCapKey, globalCap, nowIso);
+        reservedGlobalSlot = await tryAcquireAtomicCounterSlot(db, globalCapKey, globalCap, nowDate);
         if (!reservedGlobalSlot) {
-          await releaseAtomicCounterSlot(db, userScopeKey, nowIso);
+          await releaseAtomicCounterSlot(db, userScopeKey, nowDate);
           reservedUserSlot = false;
           throw new TryOnProviderError(
             'LIVE_TRYON_DAILY_CAP_REACHED',
@@ -481,7 +481,7 @@ export async function runTryOnForUser(
     });
 
     if (reservedGlobalSlot) {
-      await incrementDiagnosticCounter(db, confirmedKey, nowIso);
+      await incrementDiagnosticCounter(db, confirmedKey, nowDate);
     }
 
     const updatedUsage = await getUserDailyFreeTryOnUsage(
@@ -520,20 +520,20 @@ export async function runTryOnForUser(
     const isUnbilled = err instanceof TryOnProviderError ? err.isClearlyUnbilled : false;
     if (isUnbilled) {
       if (reservedGlobalSlot) {
-        await releaseAtomicCounterSlot(db, globalCapKey, nowIso);
+        await releaseAtomicCounterSlot(db, globalCapKey, nowDate);
       }
       if (reservedUserSlot) {
-        await releaseAtomicCounterSlot(db, userScopeKey, nowIso);
+        await releaseAtomicCounterSlot(db, userScopeKey, nowDate);
       }
     } else if (reservedGlobalSlot) {
       // Conservative retention for uncertain/timeout/5xx/parse-failure billing states.
-      await incrementDiagnosticCounter(db, uncertainKey, nowIso);
+      await incrementDiagnosticCounter(db, uncertainKey, nowDate);
     }
 
     if (err instanceof TryOnProviderError) throw err;
     // Also roll back user slot if global counter DB write threw before provider call.
     if (reservedUserSlot && !reservedGlobalSlot) {
-      await releaseAtomicCounterSlot(db, userScopeKey, nowIso);
+      await releaseAtomicCounterSlot(db, userScopeKey, nowDate);
     }
     throw new TryOnProviderError(
       'INTERNAL_ERROR',
