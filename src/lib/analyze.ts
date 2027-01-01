@@ -1,5 +1,6 @@
-import type { GarmentAnalysis, PrismaClient } from '@prisma/client';
+import type { BodyProfile, GarmentAnalysis, PrismaClient, WardrobeItem } from '@prisma/client';
 import { getPrismaClient } from './db';
+import { invalidateUserReadCache } from './read-cache';
 import {
   type EvaluatedFitReport,
   type FitBodyProfileInput,
@@ -253,21 +254,13 @@ function parseFitStyleMemory(rawJson: string | null | undefined): FitStyleMemory
 
 const VALID_WARDROBE_CATEGORY_SET = new Set<string>(WARDROBE_CATEGORIES);
 
-async function loadUserFitContext(
-  db: PrismaClient,
-  userId: string,
-): Promise<{
+export function buildFitContextFromDbRows(
+  profileRow: BodyProfile | null,
+  wardrobeRows: WardrobeItem[],
+): {
   bodyProfile: FitBodyProfileInput | null;
   wardrobeItems: FitWardrobeItemInput[];
-}> {
-  const [profileRow, wardrobeRows] = await Promise.all([
-    db.bodyProfile.findUnique({ where: { userId } }),
-    db.wardrobeItem.findMany({
-      where: { userId },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-    }),
-  ]);
-
+} {
   const bodyProfile: FitBodyProfileInput | null = profileRow
     ? {
         heightCm: profileRow.heightCm,
@@ -295,6 +288,23 @@ async function loadUserFitContext(
   }));
 
   return { bodyProfile, wardrobeItems };
+}
+
+async function loadUserFitContext(
+  db: PrismaClient,
+  userId: string,
+): Promise<{
+  bodyProfile: FitBodyProfileInput | null;
+  wardrobeItems: FitWardrobeItemInput[];
+}> {
+  const [profileRow, wardrobeRows] = await Promise.all([
+    db.bodyProfile.findUnique({ where: { userId } }),
+    db.wardrobeItem.findMany({
+      where: { userId },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    }),
+  ]);
+  return buildFitContextFromDbRows(profileRow, wardrobeRows);
 }
 
 function safeParseStoredSpecs(rawJson: string): ParsedGarmentSpecs | null {
@@ -1001,26 +1011,20 @@ export async function analyzeGarmentForUser(
     }
   }
 
+  invalidateUserReadCache(userId);
   return {
     analysis: serializeGarmentAnalysis(saved),
     cacheHit: false,
   };
 }
 
-export async function listUserGarmentAnalyses(
-  userId: string,
-  limit = 16,
-  db: PrismaClient = getPrismaClient(),
-): Promise<SerializedGarmentAnalysis[]> {
-  const safeLimit = Math.max(1, Math.min(50, Math.trunc(limit)));
-  const [rows, fitCtx] = await Promise.all([
-    db.garmentAnalysis.findMany({
-      where: { userId },
-      orderBy: { createdAt: 'desc' },
-      take: safeLimit,
-    }),
-    loadUserFitContext(db, userId),
-  ]);
+export function evaluateAndSerializeGarmentAnalyses(
+  rows: GarmentAnalysis[],
+  fitCtx: {
+    bodyProfile: FitBodyProfileInput | null;
+    wardrobeItems: FitWardrobeItemInput[];
+  },
+): SerializedGarmentAnalysis[] {
   return rows.map(row => {
     const serialized = serializeGarmentAnalysis(row);
     const { fitReport: evaluatedReport, wardrobeScore } = evaluateGarmentFit(
@@ -1045,6 +1049,23 @@ export async function listUserGarmentAnalyses(
   });
 }
 
+export async function listUserGarmentAnalyses(
+  userId: string,
+  limit = 16,
+  db: PrismaClient = getPrismaClient(),
+): Promise<SerializedGarmentAnalysis[]> {
+  const safeLimit = Math.max(1, Math.min(50, Math.trunc(limit)));
+  const [rows, fitCtx] = await Promise.all([
+    db.garmentAnalysis.findMany({
+      where: { userId },
+      orderBy: { createdAt: 'desc' },
+      take: safeLimit,
+    }),
+    loadUserFitContext(db, userId),
+  ]);
+  return evaluateAndSerializeGarmentAnalyses(rows, fitCtx);
+}
+
 export async function deleteUserGarmentAnalysis(
   userId: string,
   analysisId: string,
@@ -1063,4 +1084,5 @@ export async function deleteUserGarmentAnalysis(
   if (result.count === 0) {
     throw new VlmAnalyzerError('ANALYSIS_NOT_FOUND', '未找到对应的识衣记录或无权操作', 404);
   }
+  invalidateUserReadCache(userId);
 }

@@ -18,3 +18,7 @@ if (process.env.NODE_ENV !== 'production') {
 export function getPrismaClient(): PrismaClient {
   return globalForPrisma.fitcheckPrismaOverride ?? prisma;
 }
+
+export function isDefaultPrismaClient(db: PrismaClient): boolean {
+  return db === prisma && !globalForPrisma.fitcheckPrismaOverride;
+}

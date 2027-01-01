@@ -3,9 +3,15 @@ import type { PrismaClient, User } from '@prisma/client';
 import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
 import * as React from 'react';
-import { getPrismaClient, prisma } from './db';
+import { getPrismaClient, isDefaultPrismaClient, prisma } from './db';
 import { PasswordValidationError, hashPassword, verifyPassword } from './password';
 import type { PrivacyMode } from './profile-shared';
+import {
+  getCachedSession,
+  invalidateSessionCacheByTokenHash,
+  invalidateUserReadCache,
+  setCachedSession,
+} from './read-cache';
 
 export type { PrivacyMode } from './profile-shared';
 
@@ -135,6 +141,7 @@ export async function registerAccount(
   });
 
   const { sessionToken, expiresAt } = await issueSession(created.id, db);
+  invalidateUserReadCache(created.id);
   return { user: sanitizeUser(created), sessionToken, expiresAt };
 }
 
@@ -174,6 +181,7 @@ export async function loginAccount(
   }
 
   const { sessionToken, expiresAt } = await issueSession(found.id, db);
+  invalidateUserReadCache(found.id);
   return { user: sanitizeUser(found), sessionToken, expiresAt };
 }
 
@@ -221,16 +229,34 @@ interface SessionUserJoinRow {
 const requestCache: <T extends (...args: never[]) => unknown>(fn: T) => T =
   typeof React.cache === 'function' ? React.cache : (fn) => fn;
 
+export interface ResolveSessionOptions {
+  useReadCache?: boolean;
+  forceCacheForTest?: boolean;
+  cacheTtlMs?: number;
+}
+
 export async function resolveUserBySessionToken(
   rawToken: string | undefined | null,
   db: PrismaClient = prisma,
   nowMs: number = Date.now(),
+  options: ResolveSessionOptions = {},
 ): Promise<PublicUser | null> {
   if (!rawToken || typeof rawToken !== 'string' || rawToken.length < 16) {
     return null;
   }
 
   const tokenHash = hashSessionToken(rawToken);
+  const canUseCache =
+    options.useReadCache === true &&
+    (options.forceCacheForTest === true || isDefaultPrismaClient(db));
+
+  if (canUseCache) {
+    const cached = getCachedSession(tokenHash, nowMs);
+    if (cached) {
+      return cached.user;
+    }
+  }
+
   const rows = await db.$queryRaw<SessionUserJoinRow[]>`
     SELECT
       s."id" AS "sessionId",
@@ -251,12 +277,20 @@ export async function resolveUserBySessionToken(
   `;
 
   const row = rows[0];
-  if (!row) return null;
+  if (!row) {
+    if (canUseCache) {
+      invalidateSessionCacheByTokenHash(tokenHash);
+    }
+    return null;
+  }
   const expiresAtMs =
     row.sessionExpiresAt instanceof Date
       ? row.sessionExpiresAt.getTime()
       : new Date(row.sessionExpiresAt).getTime();
   if (expiresAtMs <= nowMs) {
+    if (canUseCache) {
+      invalidateSessionCacheByTokenHash(tokenHash);
+    }
     await db.session.delete({ where: { id: row.sessionId } }).catch(() => {});
     return null;
   }
@@ -270,7 +304,7 @@ export async function resolveUserBySessionToken(
       ? row.createdAt.toISOString()
       : new Date(row.createdAt).toISOString();
 
-  return {
+  const publicUser: PublicUser = {
     id: row.id,
     username: row.username,
     email: row.email,
@@ -280,6 +314,12 @@ export async function resolveUserBySessionToken(
     hasBodyProfile: Boolean(row.hasBodyProfile),
     wardrobeCount: Number(row.wardrobeCount ?? 0),
   };
+
+  if (canUseCache) {
+    setCachedSession(tokenHash, publicUser, expiresAtMs, nowMs, options.cacheTtlMs);
+  }
+
+  return publicUser;
 }
 
 export async function revokeSessionByToken(
@@ -288,7 +328,12 @@ export async function revokeSessionByToken(
 ): Promise<void> {
   if (!rawToken || typeof rawToken !== 'string') return;
   const tokenHash = hashSessionToken(rawToken);
-  await db.session.deleteMany({ where: { tokenHash } });
+  invalidateSessionCacheByTokenHash(tokenHash);
+  try {
+    await db.session.deleteMany({ where: { tokenHash } });
+  } finally {
+    invalidateSessionCacheByTokenHash(tokenHash);
+  }
 }
 
 export function buildSessionCookieOptions(expiresAt: Date) {
@@ -339,7 +384,10 @@ function extractCookieFromHeader(cookieHeader: string | null, name: string): str
 const resolveCurrentUserForRequest = requestCache(async (): Promise<PublicUser | null> => {
   const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-  return resolveUserBySessionToken(token, getPrismaClient());
+  const db = getPrismaClient();
+  return resolveUserBySessionToken(token, db, Date.now(), {
+    useReadCache: isDefaultPrismaClient(db),
+  });
 });
 
 export async function getCurrentUser(): Promise<PublicUser | null> {

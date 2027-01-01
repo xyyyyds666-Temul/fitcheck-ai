@@ -1,6 +1,6 @@
 'use client';
 
-import Link from 'next/link';
+import Link, { useLinkStatus } from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { performVerifiedLogout } from '@/lib/analyze-shared';
@@ -13,6 +13,18 @@ const NAV_ITEMS = [
   { href: '/compare', label: '跨平台 PK 擂台' },
   { href: '/keys', label: '个人 API 密钥' },
 ] as const;
+
+function NavLinkPendingIndicator() {
+  const { pending } = useLinkStatus();
+  return (
+    <span
+      aria-hidden="true"
+      className={`ml-1 inline-block h-1.5 w-1.5 rounded-full bg-current transition-opacity duration-150 ${
+        pending ? 'animate-pulse opacity-60 delay-100' : 'opacity-0'
+      }`}
+    />
+  );
+}
 
 interface NavbarProps {
   user: PublicUser | null;
@@ -36,14 +48,17 @@ export function Navbar({ user, initialDailyCredits = null }: NavbarProps) {
     }
     setLiveDailyCredits(initialDailyCredits);
     let cancelled = false;
-    void fetch('/api/quota', { cache: 'no-store' })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { quota?: { dailyFreeTryOnRemaining?: number } } | null) => {
-        if (!cancelled && typeof data?.quota?.dailyFreeTryOnRemaining === 'number') {
-          setLiveDailyCredits(data.quota.dailyFreeTryOnRemaining);
-        }
-      })
-      .catch(() => {});
+
+    if (initialDailyCredits === null) {
+      void fetch('/api/quota', { cache: 'no-store' })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data: { quota?: { dailyFreeTryOnRemaining?: number } } | null) => {
+          if (!cancelled && typeof data?.quota?.dailyFreeTryOnRemaining === 'number') {
+            setLiveDailyCredits(data.quota.dailyFreeTryOnRemaining);
+          }
+        })
+        .catch(() => {});
+    }
 
     function onQuotaUpdated(e: Event) {
       const detail = (e as CustomEvent<{ remaining?: number }>).detail;
@@ -119,14 +134,16 @@ export function Navbar({ user, initialDailyCredits = null }: NavbarProps) {
                   <Link
                     key={item.href}
                     href={item.href}
+                    prefetch={Boolean(user)}
                     aria-current={isActive ? 'page' : undefined}
-                    className={`rounded-lg px-2 py-1 transition ${
+                    className={`inline-flex items-center rounded-lg px-2 py-1 transition ${
                       isActive
                         ? 'bg-[#edf2f9] font-semibold text-[#3b5577]'
                         : 'hover:text-zinc-950'
                     }`}
                   >
                     {item.label}
+                    <NavLinkPendingIndicator />
                   </Link>
                 );
               })}
@@ -181,6 +198,7 @@ export function Navbar({ user, initialDailyCredits = null }: NavbarProps) {
               <Link
                 key={item.href}
                 href={item.href}
+                prefetch={Boolean(user)}
                 aria-current={isActive ? 'page' : undefined}
                 className={`inline-flex min-h-[38px] shrink-0 items-center rounded-full px-3 text-xs font-medium transition ${
                   isActive
@@ -189,6 +207,7 @@ export function Navbar({ user, initialDailyCredits = null }: NavbarProps) {
                 }`}
               >
                 {item.label}
+                <NavLinkPendingIndicator />
               </Link>
             );
           })}

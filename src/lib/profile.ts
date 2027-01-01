@@ -1,5 +1,11 @@
 import type { BodyProfile, PrismaClient, WardrobeItem } from '@prisma/client';
-import { getPrismaClient } from './db';
+import type { PublicUser } from './auth';
+import { getPrismaClient, isDefaultPrismaClient } from './db';
+import {
+  getCachedMemorySnapshot,
+  invalidateUserReadCache,
+  setCachedMemorySnapshot,
+} from './read-cache';
 import {
   DEFAULT_PRESET_AVATAR_ID,
   isValidPresetAvatarId,
@@ -348,21 +354,51 @@ export function serializeWardrobeItem(item: WardrobeItem): SerializedWardrobeIte
   };
 }
 
+export interface GetMemorySnapshotOptions {
+  knownUser?: PublicUser;
+  useReadCache?: boolean;
+  forceCacheForTest?: boolean;
+  nowMs?: number;
+  cacheTtlMs?: number;
+}
+
 export async function getMemorySnapshot(
   userId: string,
   db: PrismaClient = getPrismaClient(),
+  options: GetMemorySnapshotOptions = {},
 ): Promise<UserMemorySnapshot> {
+  const nowMs = options.nowMs ?? Date.now();
+  const canUseCache =
+    options.useReadCache === true &&
+    (options.forceCacheForTest === true || isDefaultPrismaClient(db));
+
+  if (canUseCache) {
+    const cached = getCachedMemorySnapshot(userId, nowMs);
+    if (cached) return cached;
+  }
+
+  const reusableUser =
+    options.knownUser && options.knownUser.id === userId ? options.knownUser : null;
+
   const [user, bodyProfile, wardrobeItems] = await Promise.all([
-    db.user.findUnique({
-      where: { id: userId },
-      select: {
-        id: true,
-        username: true,
-        email: true,
-        privacyMode: true,
-        freeTryOnCredits: true,
-      },
-    }),
+    reusableUser
+      ? Promise.resolve({
+          id: reusableUser.id,
+          username: reusableUser.username,
+          email: reusableUser.email,
+          privacyMode: reusableUser.privacyMode,
+          freeTryOnCredits: reusableUser.freeTryOnCredits,
+        })
+      : db.user.findUnique({
+          where: { id: userId },
+          select: {
+            id: true,
+            username: true,
+            email: true,
+            privacyMode: true,
+            freeTryOnCredits: true,
+          },
+        }),
     db.bodyProfile.findUnique({
       where: { userId },
     }),
@@ -381,7 +417,7 @@ export async function getMemorySnapshot(
       ? user.privacyMode
       : 'L1_PRESET';
 
-  return {
+  const snapshot: UserMemorySnapshot = {
     userId: user.id,
     username: user.username,
     email: user.email,
@@ -390,6 +426,12 @@ export async function getMemorySnapshot(
     bodyProfile: bodyProfile ? serializeBodyProfile(bodyProfile) : null,
     wardrobeItems: wardrobeItems.map(serializeWardrobeItem),
   };
+
+  if (canUseCache) {
+    setCachedMemorySnapshot(userId, snapshot, nowMs, options.cacheTtlMs);
+  }
+
+  return snapshot;
 }
 
 export interface UpsertBodyProfileInput {
@@ -557,6 +599,7 @@ export async function upsertBodyProfileAndPrivacy(
     });
   });
 
+  invalidateUserReadCache(userId);
   return getMemorySnapshot(userId, db);
 }
 
@@ -679,6 +722,7 @@ export async function updatePrivacySettings(
     }
   });
 
+  invalidateUserReadCache(userId);
   return {
     privacyMode,
     presetAvatarId: persistedPresetId,
@@ -760,6 +804,7 @@ export async function addWardrobeItem(
     });
   });
 
+  invalidateUserReadCache(userId);
   return serializeWardrobeItem(created);
 }
 
@@ -794,6 +839,7 @@ export async function deleteWardrobeItem(
   if (deleted.count === 0) {
     throw new ProfileValidationError('未找到该衣橱单品或无权删除', 404);
   }
+  invalidateUserReadCache(userId);
 }
 
 export interface DestroyAccountOptions {
@@ -855,5 +901,6 @@ export async function destroyUserAccountCompletely(
     }
   });
 
+  invalidateUserReadCache(targetUserId);
   return { destroyedUserId: targetUserId };
 }

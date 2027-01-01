@@ -1,5 +1,10 @@
 import type { PrismaClient, TryOnLook } from '@prisma/client';
-import { getPrismaClient } from './db';
+import { getPrismaClient, isDefaultPrismaClient } from './db';
+import {
+  getCachedUserLooks,
+  invalidateUserReadCache,
+  setCachedUserLooks,
+} from './read-cache';
 import {
   type LookVerdict,
   MAX_LOOKS_PER_USER,
@@ -559,12 +564,66 @@ async function fetchUserAnalysisMap(
   return map;
 }
 
+export interface ListLooksOptions {
+  useReadCache?: boolean;
+  forceCacheForTest?: boolean;
+  nowMs?: number;
+  cacheTtlMs?: number;
+}
+
+export async function hydrateUserLooksRows(
+  rows: TryOnLook[],
+  userId: string,
+  db: PrismaClient = getPrismaClient(),
+  preloadedAnalysesMap?: ReadonlyMap<string, AnalysisRecordForLook>,
+): Promise<SerializedTryOnLook[]> {
+  const allAnalysisIds = new Set<string>();
+  for (const row of rows) {
+    const { slots } = parseStoredSlotsJson(row.slotsJson);
+    for (const id of collectAnalysisIds(slots)) {
+      allAnalysisIds.add(id);
+    }
+  }
+
+  const analysisMap = new Map<string, SerializedLookAnalysisSummary>();
+  const missingIds: string[] = [];
+  for (const id of allAnalysisIds) {
+    const preloaded = preloadedAnalysesMap?.get(id);
+    if (preloaded) {
+      analysisMap.set(id, toAnalysisSummary(preloaded));
+    } else {
+      missingIds.push(id);
+    }
+  }
+
+  if (missingIds.length > 0) {
+    const fetchedMap = await fetchUserAnalysisMap(userId, missingIds, db);
+    for (const [id, summary] of fetchedMap.entries()) {
+      analysisMap.set(id, summary);
+    }
+  }
+
+  return rows.map((row) => hydrateTryOnLook(row, analysisMap));
+}
+
 export async function listUserLooks(
   userId: string,
   filters: { pkGroupName?: string | null; onlyFavorites?: boolean } = {},
   db: PrismaClient = getPrismaClient(),
+  options: ListLooksOptions = {},
 ): Promise<SerializedTryOnLook[]> {
   const pkGroupName = filters.pkGroupName?.trim() || null;
+  const isUnfiltered = !pkGroupName && !filters.onlyFavorites;
+  const nowMs = options.nowMs ?? Date.now();
+  const canUseCache =
+    isUnfiltered &&
+    options.useReadCache === true &&
+    (options.forceCacheForTest === true || isDefaultPrismaClient(db));
+
+  if (canUseCache) {
+    const cached = getCachedUserLooks(userId, nowMs);
+    if (cached) return cached;
+  }
 
   const rows = await db.tryOnLook.findMany({
     where: {
@@ -575,16 +634,11 @@ export async function listUserLooks(
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
   });
 
-  const allAnalysisIds = new Set<string>();
-  for (const row of rows) {
-    const { slots } = parseStoredSlotsJson(row.slotsJson);
-    for (const id of collectAnalysisIds(slots)) {
-      allAnalysisIds.add(id);
-    }
+  const hydrated = await hydrateUserLooksRows(rows, userId, db);
+  if (canUseCache) {
+    setCachedUserLooks(userId, hydrated, nowMs, options.cacheTtlMs);
   }
-
-  const analysisMap = await fetchUserAnalysisMap(userId, [...allAnalysisIds], db);
-  return rows.map((row) => hydrateTryOnLook(row, analysisMap));
+  return hydrated;
 }
 
 export async function createUserLook(
@@ -661,6 +715,7 @@ export async function createUserLook(
   });
 
   const analysisMap = await fetchUserAnalysisMap(userId, analysisIds, db);
+  invalidateUserReadCache(userId);
   return hydrateTryOnLook(created, analysisMap);
 }
 
@@ -880,6 +935,7 @@ export async function updateUserLook(
     };
   });
 
+  invalidateUserReadCache(userId);
   return outcome;
 }
 
@@ -893,7 +949,7 @@ export async function deleteUserLook(
     throw new LooksValidationError('INVALID_LOOK_ID', '无效的试穿记录 ID', 400);
   }
 
-  return db.$transaction(async (tx) => {
+  const result = await db.$transaction(async (tx) => {
     const existing = await tx.tryOnLook.findFirst({
       where: { id: cleanedId, userId },
       select: { id: true, localImageKey: true },
@@ -914,4 +970,6 @@ export async function deleteUserLook(
       canDeleteLocalImage: remainingRefs === 0,
     };
   });
+  invalidateUserReadCache(userId);
+  return result;
 }
