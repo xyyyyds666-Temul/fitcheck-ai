@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { PrismaClient, User } from '@prisma/client';
 import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
+import * as React from 'react';
 import { getPrismaClient, prisma } from './db';
 import { PasswordValidationError, hashPassword, verifyPassword } from './password';
 import type { PrivacyMode } from './profile-shared';
@@ -204,6 +205,22 @@ export async function issueSession(
   return { sessionToken, expiresAt };
 }
 
+interface SessionUserJoinRow {
+  sessionId: string;
+  sessionExpiresAt: Date;
+  id: string;
+  username: string;
+  email: string;
+  freeTryOnCredits: number;
+  privacyMode: string;
+  createdAt: Date;
+  hasBodyProfile: boolean;
+  wardrobeCount: number;
+}
+
+const requestCache: <T extends (...args: never[]) => unknown>(fn: T) => T =
+  typeof React.cache === 'function' ? React.cache : (fn) => fn;
+
 export async function resolveUserBySessionToken(
   rawToken: string | undefined | null,
   db: PrismaClient = prisma,
@@ -214,25 +231,55 @@ export async function resolveUserBySessionToken(
   }
 
   const tokenHash = hashSessionToken(rawToken);
-  const session = await db.session.findUnique({
-    where: { tokenHash },
-    include: {
-      user: {
-        include: {
-          bodyProfile: { select: { id: true } },
-          _count: { select: { wardrobeItems: true } },
-        },
-      },
-    },
-  });
+  const rows = await db.$queryRaw<SessionUserJoinRow[]>`
+    SELECT
+      s."id" AS "sessionId",
+      s."expiresAt" AS "sessionExpiresAt",
+      u."id",
+      u."username",
+      u."email",
+      u."freeTryOnCredits",
+      u."privacyMode",
+      u."createdAt",
+      (bp."id" IS NOT NULL) AS "hasBodyProfile",
+      (SELECT COUNT(*)::int FROM "WardrobeItem" wi WHERE wi."userId" = u."id") AS "wardrobeCount"
+    FROM "Session" s
+    INNER JOIN "User" u ON u."id" = s."userId"
+    LEFT JOIN "BodyProfile" bp ON bp."userId" = u."id"
+    WHERE s."tokenHash" = ${tokenHash}
+    LIMIT 1
+  `;
 
-  if (!session) return null;
-  if (session.expiresAt.getTime() <= nowMs) {
-    await db.session.delete({ where: { id: session.id } }).catch(() => {});
+  const row = rows[0];
+  if (!row) return null;
+  const expiresAtMs =
+    row.sessionExpiresAt instanceof Date
+      ? row.sessionExpiresAt.getTime()
+      : new Date(row.sessionExpiresAt).getTime();
+  if (expiresAtMs <= nowMs) {
+    await db.session.delete({ where: { id: row.sessionId } }).catch(() => {});
     return null;
   }
 
-  return sanitizeUser(session.user);
+  const privacyMode: PrivacyMode =
+    row.privacyMode === 'L2_BLUR_FACE' || row.privacyMode === 'L3_FULL_LOCAL'
+      ? row.privacyMode
+      : 'L1_PRESET';
+  const createdAtIso =
+    row.createdAt instanceof Date
+      ? row.createdAt.toISOString()
+      : new Date(row.createdAt).toISOString();
+
+  return {
+    id: row.id,
+    username: row.username,
+    email: row.email,
+    freeTryOnCredits: Number(row.freeTryOnCredits),
+    privacyMode,
+    createdAt: createdAtIso,
+    hasBodyProfile: Boolean(row.hasBodyProfile),
+    wardrobeCount: Number(row.wardrobeCount ?? 0),
+  };
 }
 
 export async function revokeSessionByToken(
@@ -289,10 +336,14 @@ function extractCookieFromHeader(cookieHeader: string | null, name: string): str
   return null;
 }
 
-export async function getCurrentUser(): Promise<PublicUser | null> {
+const resolveCurrentUserForRequest = requestCache(async (): Promise<PublicUser | null> => {
   const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
   return resolveUserBySessionToken(token, getPrismaClient());
+});
+
+export async function getCurrentUser(): Promise<PublicUser | null> {
+  return resolveCurrentUserForRequest();
 }
 
 export async function requireApiUser(

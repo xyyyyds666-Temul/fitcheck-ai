@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { PrismaClient } from '@prisma/client';
+import * as React from 'react';
 import type { PublicUser } from './auth';
 import { getPrismaClient } from './db';
 
@@ -140,5 +141,22 @@ export async function buildLiveQuotaSummary(
   nowMs: number = Date.now(),
 ): Promise<QuotaSummary> {
   const usage = await getUserDailyFreeTryOnUsage(user.id, db, nowMs, user.email);
+  return buildQuotaSummary(user, usage.remaining);
+}
+
+const requestCache: <T extends (...args: never[]) => unknown>(fn: T) => T =
+  typeof React.cache === 'function' ? React.cache : (fn) => fn;
+
+const resolveDailyQuotaUsageForRequest = requestCache(
+  async (userId: string, email: string) =>
+    getUserDailyFreeTryOnUsage(userId, getPrismaClient(), Date.now(), email),
+);
+
+/**
+ * Per-request deduplicated quota summary (React.cache) so layout.tsx and page.tsx
+ * share a single DB lookup per navigation without caching across separate requests.
+ */
+export async function getCachedLiveQuotaSummary(user: PublicUser): Promise<QuotaSummary> {
+  const usage = await resolveDailyQuotaUsageForRequest(user.id, user.email);
   return buildQuotaSummary(user, usage.remaining);
 }
