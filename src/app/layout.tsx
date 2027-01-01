@@ -22,10 +22,17 @@ function NavbarFallbackShell() {
             <img
               src="/images/fitcheck-lace-title.png"
               alt=""
+              width={120}
+              height={44}
               className="h-9 w-auto select-none object-contain mix-blend-multiply sm:h-11"
             />
           </div>
           <div className="h-[34px] w-28 animate-pulse rounded-full bg-zinc-200/60" />
+        </div>
+        <div className="mt-2 flex items-center gap-1.5 border-t border-zinc-200/70 pt-2 md:hidden">
+          <div className="h-[38px] w-20 animate-pulse rounded-full bg-zinc-200/60" />
+          <div className="h-[38px] w-24 animate-pulse rounded-full bg-zinc-200/60" />
+          <div className="h-[38px] w-24 animate-pulse rounded-full bg-zinc-200/60" />
         </div>
       </div>
     </header>

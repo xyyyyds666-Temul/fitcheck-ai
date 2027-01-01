@@ -3,7 +3,11 @@ import type { PrismaClient } from '@prisma/client';
 import * as React from 'react';
 import type { PublicUser } from './auth';
 import { getPrismaClient, isDefaultPrismaClient } from './db';
-import { getCachedQuotaDisplay, setCachedQuotaDisplay } from './read-cache';
+import {
+  captureUserEpoch,
+  getCachedQuotaDisplay,
+  setCachedQuotaDisplay,
+} from './read-cache';
 
 export type VlmProviderKind = 'mock' | 'zhipu' | 'dashscope';
 export type TryOnProviderKind = 'mock' | 'dashscope' | 'volcengine';
@@ -103,11 +107,13 @@ export async function getUserDailyFreeTryOnUsage(
     options.useReadCache === true &&
     (options.forceCacheForTest === true || isDefaultPrismaClient(db));
 
+  let capturedUserEpoch: number | undefined;
   if (canUseCache) {
     const cached = getCachedQuotaDisplay(userIdOrEmail, dayKey, nowMs);
     if (cached) {
       return cached;
     }
+    capturedUserEpoch = captureUserEpoch(userIdOrEmail);
   }
 
   const identityKey =
@@ -130,7 +136,9 @@ export async function getUserDailyFreeTryOnUsage(
   };
 
   if (canUseCache) {
-    setCachedQuotaDisplay(userIdOrEmail, usage, nowMs, options.cacheTtlMs);
+    setCachedQuotaDisplay(userIdOrEmail, usage, nowMs, options.cacheTtlMs, {
+      expectedUserEpoch: capturedUserEpoch,
+    });
   }
 
   return usage;

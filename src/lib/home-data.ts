@@ -14,6 +14,7 @@ import {
 } from './quota';
 import {
   type HomePageData,
+  captureUserEpoch,
   getCachedHomeData,
   setCachedHomeData,
   setCachedQuotaDisplay,
@@ -47,11 +48,13 @@ export async function loadHomePageData(
     options.useReadCache === true &&
     (options.forceCacheForTest === true || isDefaultPrismaClient(db));
 
+  let capturedUserEpoch: number | undefined;
   if (canUseCache) {
     const cached = getCachedHomeData(user.id, dayKey, nowMs);
     if (cached) {
       return cached;
     }
+    capturedUserEpoch = captureUserEpoch(user.id);
   }
 
   const [usage, profileRow, wardrobeRows, analysisRows, lookRows] = await Promise.all([
@@ -89,9 +92,10 @@ export async function loadHomePageData(
   };
 
   if (canUseCache) {
-    setCachedHomeData(user.id, data, nowMs, options.cacheTtlMs);
-    setCachedQuotaDisplay(user.id, usage, nowMs, options.cacheTtlMs);
-    setCachedUserLooks(user.id, initialLooks, nowMs, options.cacheTtlMs);
+    const guard = { expectedUserEpoch: capturedUserEpoch };
+    setCachedHomeData(user.id, data, nowMs, options.cacheTtlMs, guard);
+    setCachedQuotaDisplay(user.id, usage, nowMs, options.cacheTtlMs, guard);
+    setCachedUserLooks(user.id, initialLooks, nowMs, options.cacheTtlMs, guard);
   }
 
   return data;

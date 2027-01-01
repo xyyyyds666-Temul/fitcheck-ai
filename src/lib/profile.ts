@@ -2,8 +2,11 @@ import type { BodyProfile, PrismaClient, WardrobeItem } from '@prisma/client';
 import type { PublicUser } from './auth';
 import { getPrismaClient, isDefaultPrismaClient } from './db';
 import {
+  captureUserEpoch,
   getCachedMemorySnapshot,
   invalidateUserReadCache,
+  isUserDestroyedTombstoned,
+  markUserDestroyed,
   setCachedMemorySnapshot,
 } from './read-cache';
 import {
@@ -372,9 +375,15 @@ export async function getMemorySnapshot(
     options.useReadCache === true &&
     (options.forceCacheForTest === true || isDefaultPrismaClient(db));
 
+  if (canUseCache && isUserDestroyedTombstoned(userId, nowMs)) {
+    throw new ProfileValidationError('账号不存在或已被销毁', 404);
+  }
+
+  let capturedUserEpoch: number | undefined;
   if (canUseCache) {
     const cached = getCachedMemorySnapshot(userId, nowMs);
     if (cached) return cached;
+    capturedUserEpoch = captureUserEpoch(userId);
   }
 
   const reusableUser =
@@ -428,7 +437,9 @@ export async function getMemorySnapshot(
   };
 
   if (canUseCache) {
-    setCachedMemorySnapshot(userId, snapshot, nowMs, options.cacheTtlMs);
+    setCachedMemorySnapshot(userId, snapshot, nowMs, options.cacheTtlMs, {
+      expectedUserEpoch: capturedUserEpoch,
+    });
   }
 
   return snapshot;
@@ -901,6 +912,6 @@ export async function destroyUserAccountCompletely(
     }
   });
 
-  invalidateUserReadCache(targetUserId);
+  markUserDestroyed(targetUserId);
   return { destroyedUserId: targetUserId };
 }

@@ -1,6 +1,6 @@
 import type { BodyProfile, GarmentAnalysis, PrismaClient, WardrobeItem } from '@prisma/client';
 import { getPrismaClient } from './db';
-import { invalidateUserReadCache } from './read-cache';
+import { invalidateUserDataCache } from './read-cache';
 import {
   type EvaluatedFitReport,
   type FitBodyProfileInput,
@@ -847,6 +847,7 @@ export async function analyzeGarmentForUser(
           },
           data: updatePatch,
         });
+        invalidateUserDataCache(userId);
         return {
           analysis: serializeGarmentAnalysis(updatedRow),
           cacheHit: true,
@@ -1011,7 +1012,7 @@ export async function analyzeGarmentForUser(
     }
   }
 
-  invalidateUserReadCache(userId);
+  invalidateUserDataCache(userId);
   return {
     analysis: serializeGarmentAnalysis(saved),
     cacheHit: false,
@@ -1084,5 +1085,5 @@ export async function deleteUserGarmentAnalysis(
   if (result.count === 0) {
     throw new VlmAnalyzerError('ANALYSIS_NOT_FOUND', '未找到对应的识衣记录或无权操作', 404);
   }
-  invalidateUserReadCache(userId);
+  invalidateUserDataCache(userId);
 }

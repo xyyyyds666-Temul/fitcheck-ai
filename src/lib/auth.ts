@@ -7,9 +7,11 @@ import { getPrismaClient, isDefaultPrismaClient, prisma } from './db';
 import { PasswordValidationError, hashPassword, verifyPassword } from './password';
 import type { PrivacyMode } from './profile-shared';
 import {
+  captureTokenEpoch,
   getCachedSession,
   invalidateSessionCacheByTokenHash,
   invalidateUserReadCache,
+  isSessionTombstoned,
   setCachedSession,
 } from './read-cache';
 
@@ -250,11 +252,16 @@ export async function resolveUserBySessionToken(
     options.useReadCache === true &&
     (options.forceCacheForTest === true || isDefaultPrismaClient(db));
 
+  let capturedTokenEpoch: number | undefined;
   if (canUseCache) {
+    if (isSessionTombstoned(tokenHash, nowMs)) {
+      return null;
+    }
     const cached = getCachedSession(tokenHash, nowMs);
     if (cached) {
       return cached.user;
     }
+    capturedTokenEpoch = captureTokenEpoch(tokenHash);
   }
 
   const rows = await db.$queryRaw<SessionUserJoinRow[]>`
@@ -316,7 +323,9 @@ export async function resolveUserBySessionToken(
   };
 
   if (canUseCache) {
-    setCachedSession(tokenHash, publicUser, expiresAtMs, nowMs, options.cacheTtlMs);
+    setCachedSession(tokenHash, publicUser, expiresAtMs, nowMs, options.cacheTtlMs, {
+      expectedTokenEpoch: capturedTokenEpoch,
+    });
   }
 
   return publicUser;
@@ -328,11 +337,11 @@ export async function revokeSessionByToken(
 ): Promise<void> {
   if (!rawToken || typeof rawToken !== 'string') return;
   const tokenHash = hashSessionToken(rawToken);
-  invalidateSessionCacheByTokenHash(tokenHash);
+  invalidateSessionCacheByTokenHash(tokenHash, { tombstone: true });
   try {
     await db.session.deleteMany({ where: { tokenHash } });
   } finally {
-    invalidateSessionCacheByTokenHash(tokenHash);
+    invalidateSessionCacheByTokenHash(tokenHash, { tombstone: true });
   }
 }
 

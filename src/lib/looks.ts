@@ -1,8 +1,9 @@
 import type { PrismaClient, TryOnLook } from '@prisma/client';
 import { getPrismaClient, isDefaultPrismaClient } from './db';
 import {
+  captureUserEpoch,
   getCachedUserLooks,
-  invalidateUserReadCache,
+  invalidateUserDataCache,
   setCachedUserLooks,
 } from './read-cache';
 import {
@@ -620,9 +621,11 @@ export async function listUserLooks(
     options.useReadCache === true &&
     (options.forceCacheForTest === true || isDefaultPrismaClient(db));
 
+  let capturedUserEpoch: number | undefined;
   if (canUseCache) {
     const cached = getCachedUserLooks(userId, nowMs);
     if (cached) return cached;
+    capturedUserEpoch = captureUserEpoch(userId);
   }
 
   const rows = await db.tryOnLook.findMany({
@@ -636,7 +639,9 @@ export async function listUserLooks(
 
   const hydrated = await hydrateUserLooksRows(rows, userId, db);
   if (canUseCache) {
-    setCachedUserLooks(userId, hydrated, nowMs, options.cacheTtlMs);
+    setCachedUserLooks(userId, hydrated, nowMs, options.cacheTtlMs, {
+      expectedUserEpoch: capturedUserEpoch,
+    });
   }
   return hydrated;
 }
@@ -715,7 +720,7 @@ export async function createUserLook(
   });
 
   const analysisMap = await fetchUserAnalysisMap(userId, analysisIds, db);
-  invalidateUserReadCache(userId);
+  invalidateUserDataCache(userId);
   return hydrateTryOnLook(created, analysisMap);
 }
 
@@ -935,7 +940,7 @@ export async function updateUserLook(
     };
   });
 
-  invalidateUserReadCache(userId);
+  invalidateUserDataCache(userId);
   return outcome;
 }
 
@@ -970,6 +975,6 @@ export async function deleteUserLook(
       canDeleteLocalImage: remainingRefs === 0,
     };
   });
-  invalidateUserReadCache(userId);
+  invalidateUserDataCache(userId);
   return result;
 }

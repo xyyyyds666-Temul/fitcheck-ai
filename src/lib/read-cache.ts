@@ -5,7 +5,9 @@ import type { UserMemorySnapshot } from './profile-shared';
 import type { QuotaSummary } from './quota';
 
 export const READ_CACHE_DEFAULT_TTL_MS = 15_000;
+export const READ_CACHE_TOMBSTONE_TTL_MS = 30_000;
 export const READ_CACHE_MAX_ENTRIES_PER_BUCKET = 200;
+const READ_CACHE_MAX_EPOCH_ENTRIES = 1_000;
 
 export interface CachedQuotaUsage {
   dayKey: string;
@@ -27,6 +29,11 @@ export interface HomePageData {
   dayKey: string;
 }
 
+export interface CacheWriteGuard {
+  expectedUserEpoch?: number;
+  expectedTokenEpoch?: number;
+}
+
 interface CacheRecord<T> {
   value: T;
   storedAtMs: number;
@@ -40,6 +47,13 @@ interface ReadCacheStore {
   homeData: Map<string, CacheRecord<HomePageData>>;
   memorySnapshot: Map<string, CacheRecord<UserMemorySnapshot>>;
   userLooks: Map<string, CacheRecord<SerializedTryOnLook[]>>;
+  // Monotonic invalidation epochs prevent in-flight reads from backfilling stale data after writes/logout/destroy.
+  userEpochs: Map<string, number>;
+  tokenEpochs: Map<string, number>;
+  globalEpoch: number;
+  // Short-lived tombstones block revoked sessions and destroyed users from cache re-population or reuse.
+  sessionTombstones: Map<string, number>;
+  userDestroyedTombstones: Map<string, number>;
 }
 
 const globalForReadCache = globalThis as unknown as {
@@ -55,17 +69,116 @@ function getStore(): ReadCacheStore {
       homeData: new Map(),
       memorySnapshot: new Map(),
       userLooks: new Map(),
+      userEpochs: new Map(),
+      tokenEpochs: new Map(),
+      globalEpoch: 0,
+      sessionTombstones: new Map(),
+      userDestroyedTombstones: new Map(),
     };
   }
   return globalForReadCache.fitcheckReadCacheStore;
 }
 
+function clearDataBuckets(store: ReadCacheStore): void {
+  store.session.clear();
+  store.userTokenHashes.clear();
+  store.quotaDisplay.clear();
+  store.homeData.clear();
+  store.memorySnapshot.clear();
+  store.userLooks.clear();
+}
+
 export function isReadCacheGloballyDisabled(): boolean {
-  return process.env.FITCHECK_DISABLE_READ_CACHE === '1';
+  const disabled = process.env.FITCHECK_DISABLE_READ_CACHE === '1';
+  if (disabled) {
+    const store = getStore();
+    if (
+      store.session.size > 0 ||
+      store.quotaDisplay.size > 0 ||
+      store.homeData.size > 0 ||
+      store.memorySnapshot.size > 0 ||
+      store.userLooks.size > 0
+    ) {
+      store.globalEpoch += 1;
+      clearDataBuckets(store);
+    }
+  }
+  return disabled;
 }
 
 function cloneValue<T>(value: T): T {
   return structuredClone(value);
+}
+
+function pruneExpiredMap(map: Map<string, number>, nowMs: number, maxEntries: number): void {
+  for (const [k, exp] of map.entries()) {
+    if (exp <= nowMs) {
+      map.delete(k);
+    }
+  }
+  while (map.size >= maxEntries) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+function bumpEpoch(map: Map<string, number>, key: string, fallbackBase: number): number {
+  const next = (map.get(key) ?? fallbackBase) + 1;
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= READ_CACHE_MAX_EPOCH_ENTRIES) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, next);
+  return next;
+}
+
+export function captureUserEpoch(userId: string): number {
+  const store = getStore();
+  return store.userEpochs.get(userId) ?? 0;
+}
+
+export function captureTokenEpoch(tokenHash: string): number {
+  const store = getStore();
+  return store.tokenEpochs.get(tokenHash) ?? 0;
+}
+
+export function isSessionTombstoned(tokenHash: string, nowMs: number = Date.now()): boolean {
+  const store = getStore();
+  const exp = store.sessionTombstones.get(tokenHash);
+  if (exp === undefined) return false;
+  if (exp <= nowMs) {
+    store.sessionTombstones.delete(tokenHash);
+    return false;
+  }
+  return true;
+}
+
+export function isUserDestroyedTombstoned(userId: string, nowMs: number = Date.now()): boolean {
+  const store = getStore();
+  const exp = store.userDestroyedTombstones.get(userId);
+  if (exp === undefined) return false;
+  if (exp <= nowMs) {
+    store.userDestroyedTombstones.delete(userId);
+    return false;
+  }
+  return true;
+}
+
+function canCommitUserWrite(
+  store: ReadCacheStore,
+  userId: string,
+  nowMs: number,
+  guard?: CacheWriteGuard,
+): boolean {
+  if (isUserDestroyedTombstoned(userId, nowMs)) return false;
+  if (guard?.expectedUserEpoch !== undefined) {
+    const current = store.userEpochs.get(userId) ?? 0;
+    if (current !== guard.expectedUserEpoch) return false;
+  }
+  return true;
 }
 
 function removeUserTokenIndex(store: ReadCacheStore, userId: string, tokenHash: string): void {
@@ -96,9 +209,14 @@ function evictExpiredOrOldest<T>(
 function getFromBucket<T>(
   map: Map<string, CacheRecord<T>>,
   key: string,
+  userId: string,
   nowMs: number,
 ): T | null {
   if (isReadCacheGloballyDisabled()) return null;
+  if (isUserDestroyedTombstoned(userId, nowMs)) {
+    map.delete(key);
+    return null;
+  }
   const entry = map.get(key);
   if (!entry) return null;
   if (nowMs - entry.storedAtMs >= entry.ttlMs || nowMs < entry.storedAtMs) {
@@ -149,10 +267,15 @@ export function getCachedSession(
 ): CachedSessionEntry | null {
   if (isReadCacheGloballyDisabled()) return null;
   const store = getStore();
+  if (isSessionTombstoned(tokenHash, nowMs)) {
+    invalidateSessionCacheByTokenHash(tokenHash, { tombstone: false });
+    return null;
+  }
   const entry = store.session.get(tokenHash);
   if (!entry) return null;
 
   if (
+    isUserDestroyedTombstoned(entry.value.user.id, nowMs) ||
     nowMs - entry.storedAtMs >= entry.ttlMs ||
     nowMs < entry.storedAtMs ||
     entry.value.expiresAtMs <= nowMs
@@ -173,10 +296,18 @@ export function setCachedSession(
   expiresAtMs: number,
   nowMs: number = Date.now(),
   ttlMs: number = READ_CACHE_DEFAULT_TTL_MS,
+  guard?: CacheWriteGuard,
 ): void {
   if (isReadCacheGloballyDisabled()) return;
   if (expiresAtMs <= nowMs || ttlMs <= 0) return;
   const store = getStore();
+  if (isSessionTombstoned(tokenHash, nowMs)) return;
+  if (guard?.expectedTokenEpoch !== undefined) {
+    const currentTokEpoch = store.tokenEpochs.get(tokenHash) ?? 0;
+    if (currentTokEpoch !== guard.expectedTokenEpoch) return;
+  }
+  if (!canCommitUserWrite(store, user.id, nowMs, guard)) return;
+
   const prev = store.session.get(tokenHash);
   if (prev && prev.value.user.id !== user.id) {
     removeUserTokenIndex(store, prev.value.user.id, tokenHash);
@@ -202,9 +333,18 @@ export function setCachedSession(
   hashes.add(tokenHash);
 }
 
-export function invalidateSessionCacheByTokenHash(tokenHash: string): void {
+export function invalidateSessionCacheByTokenHash(
+  tokenHash: string,
+  options: { tombstone?: boolean; nowMs?: number } = {},
+): void {
   if (!tokenHash) return;
   const store = getStore();
+  const nowMs = options.nowMs ?? Date.now();
+  bumpEpoch(store.tokenEpochs, tokenHash, 0);
+  if (options.tombstone !== false) {
+    pruneExpiredMap(store.sessionTombstones, nowMs, READ_CACHE_MAX_EPOCH_ENTRIES);
+    store.sessionTombstones.set(tokenHash, nowMs + READ_CACHE_TOMBSTONE_TTL_MS);
+  }
   const existing = store.session.get(tokenHash);
   store.session.delete(tokenHash);
   if (existing) {
@@ -217,7 +357,7 @@ export function getCachedQuotaDisplay(
   dayKey: string,
   nowMs: number = Date.now(),
 ): CachedQuotaUsage | null {
-  return getFromBucket(getStore().quotaDisplay, `${userId}:${dayKey}`, nowMs);
+  return getFromBucket(getStore().quotaDisplay, `${userId}:${dayKey}`, userId, nowMs);
 }
 
 export function setCachedQuotaDisplay(
@@ -225,8 +365,11 @@ export function setCachedQuotaDisplay(
   usage: CachedQuotaUsage,
   nowMs: number = Date.now(),
   ttlMs: number = READ_CACHE_DEFAULT_TTL_MS,
+  guard?: CacheWriteGuard,
 ): void {
-  setInBucket(getStore().quotaDisplay, `${userId}:${usage.dayKey}`, usage, nowMs, ttlMs);
+  const store = getStore();
+  if (!canCommitUserWrite(store, userId, nowMs, guard)) return;
+  setInBucket(store.quotaDisplay, `${userId}:${usage.dayKey}`, usage, nowMs, ttlMs);
 }
 
 export function getCachedHomeData(
@@ -234,7 +377,7 @@ export function getCachedHomeData(
   dayKey: string,
   nowMs: number = Date.now(),
 ): HomePageData | null {
-  return getFromBucket(getStore().homeData, `${userId}:${dayKey}`, nowMs);
+  return getFromBucket(getStore().homeData, `${userId}:${dayKey}`, userId, nowMs);
 }
 
 export function setCachedHomeData(
@@ -242,15 +385,18 @@ export function setCachedHomeData(
   data: HomePageData,
   nowMs: number = Date.now(),
   ttlMs: number = READ_CACHE_DEFAULT_TTL_MS,
+  guard?: CacheWriteGuard,
 ): void {
-  setInBucket(getStore().homeData, `${userId}:${data.dayKey}`, data, nowMs, ttlMs);
+  const store = getStore();
+  if (!canCommitUserWrite(store, userId, nowMs, guard)) return;
+  setInBucket(store.homeData, `${userId}:${data.dayKey}`, data, nowMs, ttlMs);
 }
 
 export function getCachedMemorySnapshot(
   userId: string,
   nowMs: number = Date.now(),
 ): UserMemorySnapshot | null {
-  return getFromBucket(getStore().memorySnapshot, userId, nowMs);
+  return getFromBucket(getStore().memorySnapshot, userId, userId, nowMs);
 }
 
 export function setCachedMemorySnapshot(
@@ -258,15 +404,18 @@ export function setCachedMemorySnapshot(
   snapshot: UserMemorySnapshot,
   nowMs: number = Date.now(),
   ttlMs: number = READ_CACHE_DEFAULT_TTL_MS,
+  guard?: CacheWriteGuard,
 ): void {
-  setInBucket(getStore().memorySnapshot, userId, snapshot, nowMs, ttlMs);
+  const store = getStore();
+  if (!canCommitUserWrite(store, userId, nowMs, guard)) return;
+  setInBucket(store.memorySnapshot, userId, snapshot, nowMs, ttlMs);
 }
 
 export function getCachedUserLooks(
   userId: string,
   nowMs: number = Date.now(),
 ): SerializedTryOnLook[] | null {
-  return getFromBucket(getStore().userLooks, userId, nowMs);
+  return getFromBucket(getStore().userLooks, userId, userId, nowMs);
 }
 
 export function setCachedUserLooks(
@@ -274,42 +423,74 @@ export function setCachedUserLooks(
   looks: SerializedTryOnLook[],
   nowMs: number = Date.now(),
   ttlMs: number = READ_CACHE_DEFAULT_TTL_MS,
+  guard?: CacheWriteGuard,
 ): void {
-  setInBucket(getStore().userLooks, userId, looks, nowMs, ttlMs);
+  const store = getStore();
+  if (!canCommitUserWrite(store, userId, nowMs, guard)) return;
+  setInBucket(store.userLooks, userId, looks, nowMs, ttlMs);
 }
 
 export function invalidateUserQuotaCache(userId: string): void {
   if (!userId) return;
   const store = getStore();
+  bumpEpoch(store.userEpochs, userId, 0);
   deleteKeysWithUserPrefix(store.quotaDisplay, userId);
   deleteKeysWithUserPrefix(store.homeData, userId);
+}
+
+/**
+ * Invalidates user page data caches (homeData, quotaDisplay, memorySnapshot, userLooks)
+ * while keeping valid session caches intact (used by writes that do not alter PublicUser fields).
+ */
+export function invalidateUserDataCache(userId: string): void {
+  if (!userId) return;
+  const store = getStore();
+  bumpEpoch(store.userEpochs, userId, 0);
+  deleteKeysWithUserPrefix(store.homeData, userId);
+  deleteKeysWithUserPrefix(store.quotaDisplay, userId);
+  store.memorySnapshot.delete(userId);
+  store.userLooks.delete(userId);
 }
 
 export function invalidateUserReadCache(userId: string): void {
   if (!userId) return;
   const store = getStore();
-  deleteKeysWithUserPrefix(store.homeData, userId);
-  deleteKeysWithUserPrefix(store.quotaDisplay, userId);
-  store.memorySnapshot.delete(userId);
-  store.userLooks.delete(userId);
+  invalidateUserDataCache(userId);
 
   const hashes = store.userTokenHashes.get(userId);
   if (hashes) {
     for (const tokenHash of hashes) {
+      bumpEpoch(store.tokenEpochs, tokenHash, 0);
       store.session.delete(tokenHash);
     }
     store.userTokenHashes.delete(userId);
   }
 }
 
+export function markUserDestroyed(userId: string, nowMs: number = Date.now()): void {
+  if (!userId) return;
+  const store = getStore();
+  pruneExpiredMap(store.userDestroyedTombstones, nowMs, READ_CACHE_MAX_EPOCH_ENTRIES);
+  store.userDestroyedTombstones.set(userId, nowMs + READ_CACHE_TOMBSTONE_TTL_MS);
+
+  const hashes = store.userTokenHashes.get(userId);
+  if (hashes) {
+    for (const tokenHash of hashes) {
+      pruneExpiredMap(store.sessionTombstones, nowMs, READ_CACHE_MAX_EPOCH_ENTRIES);
+      store.sessionTombstones.set(tokenHash, nowMs + READ_CACHE_TOMBSTONE_TTL_MS);
+    }
+  }
+  invalidateUserReadCache(userId);
+}
+
 export function clearAllReadCaches(): void {
   const store = getStore();
-  store.session.clear();
-  store.userTokenHashes.clear();
-  store.quotaDisplay.clear();
-  store.homeData.clear();
-  store.memorySnapshot.clear();
-  store.userLooks.clear();
+  store.globalEpoch += 1;
+  clearDataBuckets(store);
+  store.userEpochs.clear();
+  store.tokenEpochs.clear();
+  store.sessionTombstones.clear();
+  store.userDestroyedTombstones.clear();
 }
 
 export function getReadCacheStats(): {
@@ -319,6 +500,8 @@ export function getReadCacheStats(): {
   memorySnapshot: number;
   userLooks: number;
   userTokenIndexSize: number;
+  sessionTombstones: number;
+  userDestroyedTombstones: number;
 } {
   const store = getStore();
   return {
@@ -328,5 +511,7 @@ export function getReadCacheStats(): {
     memorySnapshot: store.memorySnapshot.size,
     userLooks: store.userLooks.size,
     userTokenIndexSize: store.userTokenHashes.size,
+    sessionTombstones: store.sessionTombstones.size,
+    userDestroyedTombstones: store.userDestroyedTombstones.size,
   };
 }

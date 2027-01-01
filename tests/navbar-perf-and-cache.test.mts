@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import {
+  analyzeGarmentForUser,
   deleteUserGarmentAnalysis,
   listUserGarmentAnalyses,
 } from '../src/lib/analyze.ts';
@@ -33,6 +34,8 @@ import {
 import { formatShanghaiDayKey, getUserDailyFreeTryOnUsage } from '../src/lib/quota.ts';
 import {
   READ_CACHE_MAX_ENTRIES_PER_BUCKET,
+  captureTokenEpoch,
+  captureUserEpoch,
   clearAllReadCaches,
   getCachedHomeData,
   getCachedMemorySnapshot,
@@ -40,7 +43,13 @@ import {
   getCachedSession,
   getCachedUserLooks,
   getReadCacheStats,
+  invalidateSessionCacheByTokenHash,
+  invalidateUserDataCache,
   invalidateUserReadCache,
+  isSessionTombstoned,
+  isUserDestroyedTombstoned,
+  markUserDestroyed,
+  setCachedHomeData,
   setCachedQuotaDisplay,
   setCachedSession,
 } from '../src/lib/read-cache.ts';
@@ -272,8 +281,13 @@ describe('Navbar performance & bounded read cache', () => {
       assert.equal(getCachedQuotaDisplay(user.id, dayKey), null);
       assert.equal(getCachedHomeData(user.id, dayKey), null);
 
-      // Poison quota cache with stale count (3) and confirm try-on still enforces true DB count!
+      // Poison quota cache with stale count (3) and verify default getUserDailyFreeTryOnUsage bypasses cache!
       setCachedQuotaDisplay(user.id, { dayKey, limit: 3, used: 0, remaining: 3 });
+      const liveUsage = await getUserDailyFreeTryOnUsage(user.id, testDb.db, Date.now(), user.email);
+      assert.equal(liveUsage.used, 1);
+      assert.equal(liveUsage.remaining, 2);
+
+      // Verify remaining 2 free try-ons succeed and 4th fails atomically
       await runTryOnForUser(
         user.id,
         {
@@ -308,8 +322,113 @@ describe('Navbar performance & bounded read cache', () => {
           (err as { code?: string }).code === 'DAILY_FREE_TRYON_CREDITS_EXHAUSTED',
       );
     } finally {
-      process.env.TRYON_PROVIDER = prevTryOnProvider;
-      process.env.DAILY_FREE_TRYON_LIMIT = prevDailyLimit;
+      if (prevTryOnProvider === undefined) delete process.env.TRYON_PROVIDER;
+      else process.env.TRYON_PROVIDER = prevTryOnProvider;
+      if (prevDailyLimit === undefined) delete process.env.DAILY_FREE_TRYON_LIMIT;
+      else process.env.DAILY_FREE_TRYON_LIMIT = prevDailyLimit;
+    }
+  });
+
+  it('invalidates user data cache when analyzeGarmentForUser updates metadata on cache hit', async () => {
+    clearAllReadCaches();
+    const prevVlmProvider = process.env.VLM_PROVIDER;
+    process.env.VLM_PROVIDER = 'mock';
+    try {
+      const { user } = await registerAccount(
+        { username: 'cache_hit_upd_user', email: 'cache_hit_upd@example.com', password: 'Password123!' },
+        testDb.db,
+      );
+      const dayKey = formatShanghaiDayKey();
+
+      await analyzeGarmentForUser(
+        user.id,
+        {
+          garmentImageDataUrl: MINIMAL_PNG_DATA_URL,
+          platformTag: '淘宝',
+          priceCny: 129,
+        },
+        { db: testDb.db },
+      );
+      await loadHomePageData(user, testDb.db, { useReadCache: true, forceCacheForTest: true });
+      assert.equal(getCachedHomeData(user.id, dayKey)?.initialAnalyses[0]?.priceCny, 129);
+
+      // Same image with changed price/platform hits dedupe cache AND updates DB row -> MUST invalidate homeData!
+      const hitRes = await analyzeGarmentForUser(
+        user.id,
+        {
+          garmentImageDataUrl: MINIMAL_PNG_DATA_URL,
+          platformTag: '小红书',
+          priceCny: 199,
+        },
+        { db: testDb.db },
+      );
+      assert.equal(hitRes.cacheHit, true);
+      assert.equal(getCachedHomeData(user.id, dayKey), null);
+      const freshHome = await loadHomePageData(user, testDb.db, {
+        useReadCache: true,
+        forceCacheForTest: true,
+      });
+      assert.equal(freshHome.initialAnalyses[0]?.priceCny, 199);
+      assert.equal(freshHome.initialAnalyses[0]?.platformTag, '小红书');
+    } finally {
+      if (prevVlmProvider === undefined) delete process.env.VLM_PROVIDER;
+      else process.env.VLM_PROVIDER = prevVlmProvider;
+    }
+  });
+
+  it('blocks in-flight stale backfill via epochs and tombstones, and clears store when disabled', async () => {
+    clearAllReadCaches();
+    const { user } = await registerAccount(
+      { username: 'epoch_guard_user', email: 'epoch_guard@example.com', password: 'Password123!' },
+      testDb.db,
+    );
+    const nowMs = Date.now();
+    const dayKey = formatShanghaiDayKey(nowMs);
+    const tokHash = 'inflight-token-hash';
+
+    // 1. In-flight session read captured epoch before revoke; backfill MUST be rejected!
+    const tokEpochBefore = captureTokenEpoch(tokHash);
+    invalidateSessionCacheByTokenHash(tokHash, { tombstone: true, nowMs });
+    assert.equal(isSessionTombstoned(tokHash, nowMs), true);
+    setCachedSession(tokHash, user, nowMs + 60_000, nowMs, 15_000, {
+      expectedTokenEpoch: tokEpochBefore,
+    });
+    assert.equal(getCachedSession(tokHash, nowMs), null);
+
+    // 2. In-flight homeData read captured epoch before write; backfill MUST be rejected!
+    const userEpochBefore = captureUserEpoch(user.id);
+    const sampleHome = await loadHomePageData(user, testDb.db, {
+      useReadCache: false,
+      nowMs,
+    });
+    invalidateUserDataCache(user.id);
+    setCachedHomeData(user.id, sampleHome, nowMs, 15_000, {
+      expectedUserEpoch: userEpochBefore,
+    });
+    assert.equal(getCachedHomeData(user.id, dayKey, nowMs), null);
+
+    // 3. Destroyed user tombstone blocks both writes and reads
+    markUserDestroyed(user.id, nowMs);
+    assert.equal(isUserDestroyedTombstoned(user.id, nowMs), true);
+    setCachedHomeData(user.id, sampleHome, nowMs);
+    assert.equal(getCachedHomeData(user.id, dayKey, nowMs), null);
+    setCachedSession('after-destroy-tok', user, nowMs + 60_000, nowMs);
+    assert.equal(getCachedSession('after-destroy-tok', nowMs), null);
+
+    // 4. FITCHECK_DISABLE_READ_CACHE=1 clears existing entries so re-enabling cannot resurrect them
+    clearAllReadCaches();
+    const prevDisable = process.env.FITCHECK_DISABLE_READ_CACHE;
+    try {
+      setCachedSession('live-tok', user, nowMs + 60_000, nowMs);
+      assert.equal(getReadCacheStats().session, 1);
+      process.env.FITCHECK_DISABLE_READ_CACHE = '1';
+      assert.equal(getCachedSession('live-tok', nowMs), null);
+      assert.equal(getReadCacheStats().session, 0);
+      delete process.env.FITCHECK_DISABLE_READ_CACHE;
+      assert.equal(getCachedSession('live-tok', nowMs), null);
+    } finally {
+      if (prevDisable === undefined) delete process.env.FITCHECK_DISABLE_READ_CACHE;
+      else process.env.FITCHECK_DISABLE_READ_CACHE = prevDisable;
     }
   });
 
