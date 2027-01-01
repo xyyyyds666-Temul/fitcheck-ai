@@ -41,6 +41,8 @@ const MAX_UPLOAD_BYTES = 15 * 1024 * 1024; // 15 MB
 export const MAX_SOURCE_IMAGE_DIMENSION = 12000;
 export const MAX_SOURCE_IMAGE_PIXELS = 64_000_000; // 64 MP (accommodates 48MP/50MP smartphone photos while blocking bombs)
 export const TRYON_INPUT_MAX_DIMENSION = 896;
+export const TRYON_INPUT_MIN_DIMENSION = 256;
+export const TRYON_INPUT_MAX_ASPECT_RATIO = 3;
 export const TRYON_INPUT_JPEG_QUALITY = 0.82;
 
 function clamp(val: number, min: number, max: number): number {
@@ -190,6 +192,94 @@ export function computeTryOnCompressedDimensions(
     MAX_SOURCE_IMAGE_DIMENSION,
   );
   return scaleDimensionsToMax(srcWidth, srcHeight, safeMax);
+}
+
+export interface TryOnNormalizedCanvasLayout {
+  canvasWidth: number;
+  canvasHeight: number;
+  drawX: number;
+  drawY: number;
+  drawWidth: number;
+  drawHeight: number;
+  wasPadded: boolean;
+  wasScaled: boolean;
+}
+
+/**
+ * Computes a non-destructive canvas layout for try-on input images:
+ * - Normal aspect ratios (within 1:3 .. 3:1) and normal sizes (>= 256px) get zero padding.
+ * - Extreme aspect ratios are centered on a clean white canvas within [1/maxAspect, maxAspect] (no crop/stretch).
+ * - Tiny images are proportionally upscaled so shortest side reaches at least `minDimension` while staying <= `maxDimension`.
+ */
+export function computeTryOnNormalizedCanvasLayout(
+  srcWidth: number,
+  srcHeight: number,
+  options?: {
+    minDimension?: number;
+    maxDimension?: number;
+    maxAspectRatio?: number;
+  },
+): TryOnNormalizedCanvasLayout {
+  assertSafeSourceDimensions(srcWidth, srcHeight);
+  const safeW = Math.max(1, Math.round(srcWidth));
+  const safeH = Math.max(1, Math.round(srcHeight));
+  const maxDim = clamp(
+    Number.isFinite(options?.maxDimension) ? options!.maxDimension! : TRYON_INPUT_MAX_DIMENSION,
+    128,
+    MAX_SOURCE_IMAGE_DIMENSION,
+  );
+  const maxAspect = clamp(
+    Number.isFinite(options?.maxAspectRatio)
+      ? options!.maxAspectRatio!
+      : TRYON_INPUT_MAX_ASPECT_RATIO,
+    1.5,
+    16,
+  );
+  const minDim = clamp(
+    Number.isFinite(options?.minDimension) ? options!.minDimension! : TRYON_INPUT_MIN_DIMENSION,
+    16,
+    Math.floor(maxDim / maxAspect),
+  );
+
+  const ratio = safeW / safeH;
+  let padW = safeW;
+  let padH = safeH;
+  let wasPadded = false;
+  if (ratio > maxAspect) {
+    padH = Math.ceil(safeW / maxAspect);
+    wasPadded = true;
+  } else if (ratio < 1 / maxAspect) {
+    padW = Math.ceil(safeH / maxAspect);
+    wasPadded = true;
+  }
+
+  const longest = Math.max(padW, padH);
+  const shortest = Math.min(padW, padH);
+  let scale = 1;
+  if (longest > maxDim) {
+    scale = maxDim / longest;
+  } else if (shortest < minDim) {
+    scale = Math.min(minDim / shortest, maxDim / longest);
+  }
+
+  const canvasWidth = Math.max(1, Math.round(padW * scale));
+  const canvasHeight = Math.max(1, Math.round(padH * scale));
+  const drawWidth = Math.min(canvasWidth, Math.max(1, Math.round(safeW * scale)));
+  const drawHeight = Math.min(canvasHeight, Math.max(1, Math.round(safeH * scale)));
+  const drawX = Math.floor((canvasWidth - drawWidth) / 2);
+  const drawY = Math.floor((canvasHeight - drawHeight) / 2);
+  const wasScaled = canvasWidth !== padW || canvasHeight !== padH;
+
+  return {
+    canvasWidth,
+    canvasHeight,
+    drawX,
+    drawY,
+    drawWidth,
+    drawHeight,
+    wasPadded,
+    wasScaled,
+  };
 }
 
 /**
@@ -828,14 +918,12 @@ export async function compressImageDataUrlForTryOn(
   }
 
   try {
-    const target = computeTryOnCompressedDimensions(
-      decoded.width,
-      decoded.height,
-      options?.maxDimension ?? TRYON_INPUT_MAX_DIMENSION,
-    );
+    const layout = computeTryOnNormalizedCanvasLayout(decoded.width, decoded.height, {
+      maxDimension: options?.maxDimension,
+    });
     const canvas = document.createElement('canvas');
-    canvas.width = target.width;
-    canvas.height = target.height;
+    canvas.width = layout.canvasWidth;
+    canvas.height = layout.canvasHeight;
 
     const ctx = canvas.getContext('2d');
     if (!ctx) {
@@ -845,8 +933,14 @@ export async function compressImageDataUrlForTryOn(
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, target.width, target.height);
-    ctx.drawImage(decoded.source, 0, 0, target.width, target.height);
+    ctx.fillRect(0, 0, layout.canvasWidth, layout.canvasHeight);
+    ctx.drawImage(
+      decoded.source,
+      layout.drawX,
+      layout.drawY,
+      layout.drawWidth,
+      layout.drawHeight,
+    );
 
     const quality = clamp(
       Number.isFinite(options?.quality) ? (options?.quality as number) : TRYON_INPUT_JPEG_QUALITY,
@@ -856,8 +950,8 @@ export async function compressImageDataUrlForTryOn(
     const blob = await canvasToBlob(canvas, 'image/jpeg', quality);
     const compressedDataUrl = await blobToDataUrl(blob);
 
-    const wasDownscaled = target.width < decoded.width || target.height < decoded.height;
-    if (wasDownscaled || compressedDataUrl.length < dataUrl.length) {
+    const wasNormalized = layout.wasPadded || layout.wasScaled;
+    if (wasNormalized || compressedDataUrl.length < dataUrl.length) {
       return compressedDataUrl;
     }
     return dataUrl;

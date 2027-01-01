@@ -114,6 +114,44 @@ test('diagnoseTryOnError maps key failure codes and HTTP statuses distinctly', (
   assert.match(diagnoseTryOnError(402)?.title ?? '', /免费 3 次/);
   assert.match(diagnoseTryOnError('INTERNAL_ERROR', 500)?.title ?? '', /上游接口异常/);
   assert.match(diagnoseTryOnError('SOME_NEW_ERROR', 502)?.title ?? '', /上游接口异常/);
+
+  // Upstream safety-block diagnosis
+  const safetyDiag = diagnoseTryOnError(
+    'UPSTREAM_BAD_REQUEST',
+    502,
+    '火山方舟触发内容/实人安全审核拦截（InputImageSensitiveContentDetected.PrivacyInformation）',
+  );
+  assert.equal(safetyDiag?.code, '400 / UPSTREAM_SAFETY_BLOCKED');
+  assert.match(safetyDiag?.title ?? '', /安全审核/);
+
+  // Upstream bad-request parameter diagnosis
+  const paramDiag = diagnoseTryOnError(
+    'UPSTREAM_BAD_REQUEST',
+    502,
+    '火山方舟拒绝了本次请求参数（HTTP 400，InvalidParameter / param: size）',
+  );
+  assert.equal(paramDiag?.code, '400 / UPSTREAM_BAD_REQUEST');
+  assert.match(paramDiag?.reason ?? '', /错误码/);
+
+  // Provider-neutral / DashScope routing + billing-uncertain wording
+  const dsSafety = diagnoseTryOnError(
+    'UPSTREAM_BAD_REQUEST',
+    502,
+    '阿里云百炼任务查询触发内容/实人安全审核拦截（DataInspectionFailed）：sensitive（计费状态不确定，已保守保留当日额度计数）。',
+  );
+  assert.equal(dsSafety?.code, '400 / UPSTREAM_SAFETY_BLOCKED');
+  assert.match(dsSafety?.title ?? '', /阿里云百炼/);
+  assert.match(dsSafety?.fix ?? '', /保守保留/);
+
+  // Copyright / PolicyViolation dedicated diagnosis
+  const copyrightDiag = diagnoseTryOnError(
+    'UPSTREAM_BAD_REQUEST',
+    502,
+    '火山方舟触发版权或品牌标识审核拦截（OutputImageSensitiveContentDetected.PolicyViolation）：copyright restrictions',
+  );
+  assert.equal(copyrightDiag?.code, '400 / UPSTREAM_COPYRIGHT_BLOCKED');
+  assert.match(copyrightDiag?.title ?? '', /火山方舟.*版权或品牌标识审核/);
+  assert.match(copyrightDiag?.reason ?? '', /Logo|水印/);
 });
 
 test('diagnoseVlmError routes VLM-specific errors to VLM key guidance', () => {

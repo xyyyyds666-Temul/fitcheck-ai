@@ -282,10 +282,41 @@ export function diagnoseVlmError(
 export function diagnoseTryOnError(
   errorCode: string | number | null | undefined,
   httpStatus?: number | null,
+  errorMessage?: string | null,
 ): ErrorDiagnosisItem | null {
   const key = String(errorCode ?? '').toUpperCase();
   const status = typeof httpStatus === 'number' ? httpStatus : null;
+  const msg = String(errorMessage ?? '');
+  const providerLabel = msg.includes('阿里云百炼')
+    ? '阿里云百炼'
+    : msg.includes('火山方舟')
+      ? '火山方舟'
+      : '上游试穿模型平台';
+  const isBillingUncertain = /计费状态不确定|保守保留/.test(msg);
+  const billingNote = isBillingUncertain
+    ? '本次请求已进入上游处理，已按规则保守保留当日计数。'
+    : '明确未计费的拒单会自动回滚每日免费额度。';
 
+  if (/版权或品牌标识审核|PolicyViolation|copyright/i.test(msg)) {
+    return {
+      code: '400 / UPSTREAM_COPYRIGHT_BLOCKED',
+      title: `触发${providerLabel}版权或品牌标识审核`,
+      reason: `${providerLabel}判定当前生成画面可能涉及品牌 Logo、卡通 IP、电商水印或版权模特图限制（并非 API Key 或数据库异常）。`,
+      fix: `建议裁剪掉商品图角落水印、更换无明显品牌 Logo/IP 图案的单品，或换用个人自拍全身照后重试。${billingNote}`,
+    };
+  }
+  if (
+    /安全审核拦截|SensitiveContentDetected|PrivacyInformation|ContentFilter|DataInspectionFailed|inappropriate\s+content/i.test(
+      msg,
+    )
+  ) {
+    return {
+      code: '400 / UPSTREAM_SAFETY_BLOCKED',
+      title: `触发${providerLabel}内容或实人安全审核`,
+      reason: `${providerLabel}对当前上传的人物全身照、商品图或生成画面触发了安全/实人隐私审核策略（并非 API Key 或数据库异常）。`,
+      fix: `请更换一张清晰正面、着装常规的全身照或商品图后重试；若持续拦截可切换另一张人物底图测试。${billingNote}`,
+    };
+  }
   if (key.includes('UNSUPPORTED_SLOT_FOR_PROVIDER')) return API_ERROR_DIAGNOSIS_LIST[4];
   if (key.includes('MISSING_TRYON_API_KEY')) return API_ERROR_DIAGNOSIS_LIST[5];
   if (key.includes('LIVE_TRYON_DAILY_CAP_REACHED') || key.includes('DAILY_CAP')) {
@@ -316,6 +347,14 @@ export function diagnoseTryOnError(
   }
   if (key.includes('RATE_LIMITED') || key.includes('429') || status === 429) {
     return API_ERROR_DIAGNOSIS_LIST[3];
+  }
+  if (key.includes('UPSTREAM_BAD_REQUEST') || msg.includes('拒绝了本次请求参数')) {
+    return {
+      code: '400 / UPSTREAM_BAD_REQUEST',
+      title: '上游接口拒绝了本次请求参数',
+      reason: `请直接查看上方红色报错中的${providerLabel}错误码、字段名与具体说明（${billingNote}）。`,
+      fix: '根据上方具体字段提示检查模型开通状态或更换清晰正面的商品图/全身照后重试。',
+    };
   }
   if (
     key.includes('INVALID_') ||

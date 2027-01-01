@@ -1278,7 +1278,7 @@ export function StudioWorkbench({
         setPlaceholderPreviewUrl(null);
         showDiagnosisError(
           data.message ?? '试穿生成失败，请稍后重试。',
-          diagnoseTryOnError(data.error, res.status),
+          diagnoseTryOnError(data.error, res.status, data.message),
         );
         return;
       }
