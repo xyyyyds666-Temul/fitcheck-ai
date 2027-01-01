@@ -13,6 +13,7 @@ import {
 import {
   buildLiveQuotaSummary,
   formatShanghaiDayKey,
+  getDailyLiveTryOnCap,
   getUserDailyFreeTryOnUsage,
 } from '../src/lib/quota.ts';
 import { runTryOnForUser } from '../src/lib/tryon.ts';
@@ -62,6 +63,23 @@ after(async () => {
   if (cleanupDb) {
     await cleanupDb();
   }
+});
+
+test('getDailyLiveTryOnCap defaults to 300 when unset, invalid, or out of range', () => {
+  delete process.env.DAILY_LIVE_TRYON_CAP;
+  assert.equal(getDailyLiveTryOnCap(), 300);
+
+  process.env.DAILY_LIVE_TRYON_CAP = 'not-a-number';
+  assert.equal(getDailyLiveTryOnCap(), 300);
+
+  process.env.DAILY_LIVE_TRYON_CAP = '-5';
+  assert.equal(getDailyLiveTryOnCap(), 300);
+
+  process.env.DAILY_LIVE_TRYON_CAP = '99999';
+  assert.equal(getDailyLiveTryOnCap(), 300);
+
+  process.env.DAILY_LIVE_TRYON_CAP = '50';
+  assert.equal(getDailyLiveTryOnCap(), 50);
 });
 
 test('TC-01 & TC-02 & TC-03: mock try-on decrements daily Shanghai quota, supports multi-slot layering, accessory tip, and resets next day', async () => {

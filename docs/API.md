@@ -65,7 +65,7 @@
     "byokSupported": true,
     "vlmProvider": "mock | zhipu | dashscope",
     "tryOnProvider": "mock | dashscope | volcengine",
-    "dailyLiveTryOnCap": 30
+    "dailyLiveTryOnCap": 300
   }
 }
 ```
