@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import { Navbar } from '@/components/Navbar';
 import { getCurrentUser } from '@/lib/auth';
-import { buildLiveQuotaSummary } from '@/lib/quota';
+import { getCachedLiveQuotaSummary } from '@/lib/quota';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -18,7 +18,7 @@ export default async function RootLayout({
   let initialDailyCredits: number | null = null;
   if (user) {
     try {
-      const quota = await buildLiveQuotaSummary(user);
+      const quota = await getCachedLiveQuotaSummary(user);
       initialDailyCredits = quota.dailyFreeTryOnRemaining;
     } catch {
       initialDailyCredits = null;

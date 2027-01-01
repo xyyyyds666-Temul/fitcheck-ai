@@ -2,7 +2,7 @@ import { redirect } from 'next/navigation';
 import { ProfileMemoryClient } from '@/components/ProfileMemoryClient';
 import { getCurrentUser } from '@/lib/auth';
 import { ProfileValidationError, getMemorySnapshot } from '@/lib/profile';
-import { buildLiveQuotaSummary } from '@/lib/quota';
+import { getCachedLiveQuotaSummary } from '@/lib/quota';
 
 export default async function ProfilePage() {
   const user = await getCurrentUser();
@@ -13,7 +13,7 @@ export default async function ProfilePage() {
   try {
     const [snapshot, quota] = await Promise.all([
       getMemorySnapshot(user.id),
-      buildLiveQuotaSummary(user).catch(() => null),
+      getCachedLiveQuotaSummary(user).catch(() => null),
     ]);
     return (
       <ProfileMemoryClient

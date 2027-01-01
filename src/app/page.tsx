@@ -5,7 +5,7 @@ import { listUserGarmentAnalyses } from '@/lib/analyze';
 import { getCurrentUser } from '@/lib/auth';
 import { listUserLooks } from '@/lib/looks';
 import { listWardrobeItems } from '@/lib/profile';
-import { buildLiveQuotaSummary } from '@/lib/quota';
+import { getCachedLiveQuotaSummary } from '@/lib/quota';
 
 export default async function HomePage() {
   const user = await getCurrentUser();
@@ -59,10 +59,12 @@ export default async function HomePage() {
     );
   }
 
-  const quota = await buildLiveQuotaSummary(user);
-  const initialAnalyses = await listUserGarmentAnalyses(user.id, 16);
-  const initialWardrobeItems = await listWardrobeItems(user.id);
-  const initialLooks = await listUserLooks(user.id);
+  const [quota, initialAnalyses, initialWardrobeItems, initialLooks] = await Promise.all([
+    getCachedLiveQuotaSummary(user),
+    listUserGarmentAnalyses(user.id, 16),
+    listWardrobeItems(user.id),
+    listUserLooks(user.id),
+  ]);
 
   return (
     <div className="space-y-4">

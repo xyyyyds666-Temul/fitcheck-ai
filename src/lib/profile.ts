@@ -352,15 +352,25 @@ export async function getMemorySnapshot(
   userId: string,
   db: PrismaClient = getPrismaClient(),
 ): Promise<UserMemorySnapshot> {
-  const user = await db.user.findUnique({
-    where: { id: userId },
-    include: {
-      bodyProfile: true,
-      wardrobeItems: {
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+  const [user, bodyProfile, wardrobeItems] = await Promise.all([
+    db.user.findUnique({
+      where: { id: userId },
+      select: {
+        id: true,
+        username: true,
+        email: true,
+        privacyMode: true,
+        freeTryOnCredits: true,
       },
-    },
-  });
+    }),
+    db.bodyProfile.findUnique({
+      where: { userId },
+    }),
+    db.wardrobeItem.findMany({
+      where: { userId },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    }),
+  ]);
 
   if (!user) {
     throw new ProfileValidationError('账号不存在或已被销毁', 404);
@@ -377,8 +387,8 @@ export async function getMemorySnapshot(
     email: user.email,
     privacyMode,
     freeTryOnCredits: user.freeTryOnCredits,
-    bodyProfile: user.bodyProfile ? serializeBodyProfile(user.bodyProfile) : null,
-    wardrobeItems: user.wardrobeItems.map(serializeWardrobeItem),
+    bodyProfile: bodyProfile ? serializeBodyProfile(bodyProfile) : null,
+    wardrobeItems: wardrobeItems.map(serializeWardrobeItem),
   };
 }
 
