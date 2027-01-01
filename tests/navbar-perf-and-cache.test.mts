@@ -34,6 +34,7 @@ import {
 import { formatShanghaiDayKey, getUserDailyFreeTryOnUsage } from '../src/lib/quota.ts';
 import {
   READ_CACHE_MAX_ENTRIES_PER_BUCKET,
+  captureGlobalEpoch,
   captureTokenEpoch,
   captureUserEpoch,
   clearAllReadCaches,
@@ -394,6 +395,16 @@ describe('Navbar performance & bounded read cache', () => {
       expectedTokenEpoch: tokEpochBefore,
     });
     assert.equal(getCachedSession(tokHash, nowMs), null);
+
+    // 1b. In-flight cache-miss session read (not yet in userTokenHashes) MUST be rejected if invalidateUserReadCache ran mid-query!
+    const globalEpochBefore = captureGlobalEpoch();
+    const missTokEpochBefore = captureTokenEpoch('miss-inflight-tok');
+    invalidateUserReadCache(user.id);
+    setCachedSession('miss-inflight-tok', user, nowMs + 60_000, nowMs, 15_000, {
+      expectedTokenEpoch: missTokEpochBefore,
+      expectedGlobalEpoch: globalEpochBefore,
+    });
+    assert.equal(getCachedSession('miss-inflight-tok', nowMs), null);
 
     // 2. In-flight homeData read captured epoch before write; backfill MUST be rejected!
     const userEpochBefore = captureUserEpoch(user.id);

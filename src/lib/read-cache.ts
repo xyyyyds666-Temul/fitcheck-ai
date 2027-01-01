@@ -32,6 +32,7 @@ export interface HomePageData {
 export interface CacheWriteGuard {
   expectedUserEpoch?: number;
   expectedTokenEpoch?: number;
+  expectedGlobalEpoch?: number;
 }
 
 interface CacheRecord<T> {
@@ -133,6 +134,10 @@ function bumpEpoch(map: Map<string, number>, key: string, fallbackBase: number):
   }
   map.set(key, next);
   return next;
+}
+
+export function captureGlobalEpoch(): number {
+  return getStore().globalEpoch;
 }
 
 export function captureUserEpoch(userId: string): number {
@@ -302,6 +307,9 @@ export function setCachedSession(
   if (expiresAtMs <= nowMs || ttlMs <= 0) return;
   const store = getStore();
   if (isSessionTombstoned(tokenHash, nowMs)) return;
+  if (guard?.expectedGlobalEpoch !== undefined && store.globalEpoch !== guard.expectedGlobalEpoch) {
+    return;
+  }
   if (guard?.expectedTokenEpoch !== undefined) {
     const currentTokEpoch = store.tokenEpochs.get(tokenHash) ?? 0;
     if (currentTokEpoch !== guard.expectedTokenEpoch) return;
@@ -455,6 +463,7 @@ export function invalidateUserDataCache(userId: string): void {
 export function invalidateUserReadCache(userId: string): void {
   if (!userId) return;
   const store = getStore();
+  store.globalEpoch += 1;
   invalidateUserDataCache(userId);
 
   const hashes = store.userTokenHashes.get(userId);

@@ -7,6 +7,7 @@ import { getPrismaClient, isDefaultPrismaClient, prisma } from './db';
 import { PasswordValidationError, hashPassword, verifyPassword } from './password';
 import type { PrivacyMode } from './profile-shared';
 import {
+  captureGlobalEpoch,
   captureTokenEpoch,
   getCachedSession,
   invalidateSessionCacheByTokenHash,
@@ -253,6 +254,7 @@ export async function resolveUserBySessionToken(
     (options.forceCacheForTest === true || isDefaultPrismaClient(db));
 
   let capturedTokenEpoch: number | undefined;
+  let capturedGlobalEpoch: number | undefined;
   if (canUseCache) {
     if (isSessionTombstoned(tokenHash, nowMs)) {
       return null;
@@ -262,6 +264,7 @@ export async function resolveUserBySessionToken(
       return cached.user;
     }
     capturedTokenEpoch = captureTokenEpoch(tokenHash);
+    capturedGlobalEpoch = captureGlobalEpoch();
   }
 
   const rows = await db.$queryRaw<SessionUserJoinRow[]>`
@@ -325,6 +328,7 @@ export async function resolveUserBySessionToken(
   if (canUseCache) {
     setCachedSession(tokenHash, publicUser, expiresAtMs, nowMs, options.cacheTtlMs, {
       expectedTokenEpoch: capturedTokenEpoch,
+      expectedGlobalEpoch: capturedGlobalEpoch,
     });
   }
 
