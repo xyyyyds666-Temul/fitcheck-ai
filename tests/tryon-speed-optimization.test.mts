@@ -5,15 +5,22 @@ import { POST as postModelAvatarRoute } from '../src/app/api/model-avatar/route.
 import { POST as postTryOnRoute } from '../src/app/api/tryon/route.ts';
 import { analyzeGarmentForUser } from '../src/lib/analyze.ts';
 import { SESSION_COOKIE_NAME, registerAccount } from '../src/lib/auth.ts';
-import { computeTryOnCompressedDimensions } from '../src/lib/image-privacy.ts';
+import {
+  computeTryOnCompressedDimensions,
+  computeTryOnNormalizedCanvasLayout,
+} from '../src/lib/image-privacy.ts';
 import {
   DEFAULT_DASHSCOPE_FAST_TRYON_MODEL,
   DEFAULT_DASHSCOPE_TRYON_MODEL,
   DEFAULT_VOLCENGINE_TRYON_MODEL,
   TryOnProviderError,
   computeDashScopePollDelayMs,
+  extractUpstreamErrorDetail,
   resolveConfiguredTryOnModel,
   resolveVolcengineResponseFormat,
+  sanitizeTryOnPromptSlotLabel,
+  sanitizeUpstreamErrorText,
+  supportsVolcengineFastPromptOptimize,
 } from '../src/lib/providers/tryon-provider.ts';
 import { getUserDailyFreeTryOnUsage } from '../src/lib/quota.ts';
 import { runTryOnForUser } from '../src/lib/tryon.ts';
@@ -655,5 +662,542 @@ test('Review #11: computeTryOnCompressedDimensions boundaries, shared UI helpers
     globalThis.fetch = originalFetch;
     if (prevModelAvatarEnabled === undefined) delete process.env.MODEL_AVATAR_ENABLED;
     else process.env.MODEL_AVATAR_ENABLED = prevModelAvatarEnabled;
+  }
+});
+
+test('Auto-normalize: computeTryOnNormalizedCanvasLayout handles normal, tiny, and extreme aspect ratio images', () => {
+  // Normal portrait & landscape: zero padding, exact same dimensions
+  assert.deepEqual(computeTryOnNormalizedCanvasLayout(1200, 1800), {
+    canvasWidth: 597,
+    canvasHeight: 896,
+    drawX: 0,
+    drawY: 0,
+    drawWidth: 597,
+    drawHeight: 896,
+    wasPadded: false,
+    wasScaled: true,
+  });
+  assert.deepEqual(computeTryOnNormalizedCanvasLayout(640, 480), {
+    canvasWidth: 640,
+    canvasHeight: 480,
+    drawX: 0,
+    drawY: 0,
+    drawWidth: 640,
+    drawHeight: 480,
+    wasPadded: false,
+    wasScaled: false,
+  });
+
+  // Tiny images: upscaled proportionally so shortest side >= 256 and longest <= 896
+  assert.deepEqual(computeTryOnNormalizedCanvasLayout(10, 10), {
+    canvasWidth: 256,
+    canvasHeight: 256,
+    drawX: 0,
+    drawY: 0,
+    drawWidth: 256,
+    drawHeight: 256,
+    wasPadded: false,
+    wasScaled: true,
+  });
+  assert.deepEqual(computeTryOnNormalizedCanvasLayout(80, 100), {
+    canvasWidth: 256,
+    canvasHeight: 320,
+    drawX: 0,
+    drawY: 0,
+    drawWidth: 256,
+    drawHeight: 320,
+    wasPadded: false,
+    wasScaled: true,
+  });
+
+  // Extreme tall image: 400x2000 -> padded to 1:3 then scaled to 299x896 centered
+  const tall = computeTryOnNormalizedCanvasLayout(400, 2000);
+  assert.equal(tall.canvasWidth, 299);
+  assert.equal(tall.canvasHeight, 896);
+  assert.equal(tall.drawWidth, 179);
+  assert.equal(tall.drawHeight, 896);
+  assert.equal(tall.drawX, 60);
+  assert.equal(tall.drawY, 0);
+  assert.equal(tall.wasPadded, true);
+  assert.equal(tall.wasScaled, true);
+
+  // Extreme wide image: 2000x400 -> padded to 3:1 then scaled to 896x299 centered
+  const wide = computeTryOnNormalizedCanvasLayout(2000, 400);
+  assert.equal(wide.canvasWidth, 896);
+  assert.equal(wide.canvasHeight, 299);
+  assert.equal(wide.drawWidth, 896);
+  assert.equal(wide.drawHeight, 179);
+  assert.equal(wide.drawX, 0);
+  assert.equal(wide.drawY, 60);
+  assert.equal(wide.wasPadded, true);
+  assert.equal(wide.wasScaled, true);
+
+  // Tiny extreme tall image: 10x300 -> padded to 100x300 then scaled to 256x768
+  const tinyTall = computeTryOnNormalizedCanvasLayout(10, 300);
+  assert.equal(tinyTall.canvasWidth, 256);
+  assert.equal(tinyTall.canvasHeight, 768);
+  assert.ok(tinyTall.canvasWidth >= 256 && tinyTall.canvasHeight <= 896);
+  assert.equal(tinyTall.wasPadded, true);
+  assert.equal(tinyTall.wasScaled, true);
+});
+
+test('Volcengine Flash/Lite skips optimize_prompt_options; Pro safety block does not retry and rolls back quota', async () => {
+  assert.equal(supportsVolcengineFastPromptOptimize('doubao-seedream-5-0-flash-260915'), false);
+  assert.equal(supportsVolcengineFastPromptOptimize('doubao-seedream-5-0-lite'), false);
+  assert.equal(supportsVolcengineFastPromptOptimize('doubao-seedream-5-0-pro-260628'), true);
+  assert.equal(supportsVolcengineFastPromptOptimize('volc-fast-custom'), true);
+
+  process.env.TRYON_PROVIDER = 'volcengine';
+  process.env.TRYON_VOLCENGINE_API_KEY = 'ark-secret-key-12345678';
+  process.env.TRYON_VOLCENGINE_FAST_MODEL = 'doubao-seedream-5-0-flash-260915';
+  process.env.DAILY_LIVE_TRYON_CAP = '10';
+  const { user } = await registerAccount(
+    { username: 'speed_flash_400', email: 'speed_flash_400@example.com', password: 'Password123!' },
+    db,
+  );
+  const nowMs = Date.parse('2026-12-30T04:00:00.000Z');
+
+  // Flash model makes exactly 1 request without optimize_prompt_options
+  const flashBodies: Array<Record<string, unknown>> = [];
+  const flashRes = await runTryOnForUser(
+    user.id,
+    {
+      avatarSource: 'L2_BLUR_FACE',
+      avatarImageDataUrl: pngDataUrl('avatar-flash'),
+      speedMode: 'fast',
+      slots: { top: { label: '针织衫', imageDataUrl: pngDataUrl('top-flash') } },
+    },
+    {
+      db,
+      nowMs,
+      fetchImpl: async (_url, init) => {
+        flashBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+        return new Response(JSON.stringify({ data: [{ b64_json: pngBase64('res-flash') }] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      },
+    },
+  );
+  assert.equal(flashRes.ok, true);
+  assert.equal(flashBodies.length, 1);
+  assert.equal('optimize_prompt_options' in flashBodies[0], false);
+  assert.equal(flashBodies[0].model, 'doubao-seedream-5-0-flash-260915');
+
+  // Pro model + safety block 400 must NOT retry and must roll back daily quota
+  delete process.env.TRYON_VOLCENGINE_FAST_MODEL;
+  const { user: safetyUser } = await registerAccount(
+    { username: 'speed_safety', email: 'speed_safety@example.com', password: 'Password123!' },
+    db,
+  );
+  const origWarn = console.warn;
+  const warnLogs: unknown[][] = [];
+  console.warn = (...args: unknown[]) => {
+    warnLogs.push(args);
+  };
+  let safetyCalls = 0;
+  try {
+    await assert.rejects(
+      () =>
+        runTryOnForUser(
+          safetyUser.id,
+          {
+            avatarSource: 'L2_BLUR_FACE',
+            avatarImageDataUrl: pngDataUrl('avatar-safety'),
+            speedMode: 'fast',
+            slots: { top: { label: '连衣裙', imageDataUrl: pngDataUrl('top-safety') } },
+          },
+          {
+            db,
+            nowMs,
+            fetchImpl: async () => {
+              safetyCalls += 1;
+              return new Response(
+                JSON.stringify({
+                  error: {
+                    code: 'InputImageSensitiveContentDetected.PrivacyInformation',
+                    message: 'The input image may contain real-person privacy information. Request id: req-abc-123',
+                  },
+                }),
+                { status: 400, headers: { 'Content-Type': 'application/json' } },
+              );
+            },
+          },
+        ),
+      (err: unknown) =>
+        err instanceof TryOnProviderError &&
+        err.code === 'UPSTREAM_BAD_REQUEST' &&
+        err.statusCode === 502 &&
+        err.isClearlyUnbilled === true &&
+        err.message.includes('安全审核拦截') &&
+        err.message.includes('InputImageSensitiveContentDetected.PrivacyInformation'),
+    );
+    assert.equal(safetyCalls, 1, 'Safety block 400 must NOT retry');
+    assert.ok(warnLogs.length >= 1, 'Must log structured diagnostic warning');
+    const serializedLog = JSON.stringify(warnLogs);
+    assert.ok(serializedLog.includes('InputImageSensitiveContentDetected.PrivacyInformation'));
+    assert.ok(!serializedLog.includes('ark-secret-key-12345678'));
+  } finally {
+    console.warn = origWarn;
+  }
+  const safetyUsage = await getUserDailyFreeTryOnUsage(safetyUser.id, db, nowMs);
+  assert.equal(safetyUsage.used, 0);
+  assert.equal(safetyUsage.remaining, 3);
+});
+
+test('Upstream 400 diagnostics: redacts secrets/base64 and handles non-JSON bodies cleanly', async () => {
+  const dirty =
+    'Bad token Bearer abc.def.ghi key sk-1234567890abcdef data:image/png;base64,AAAA' +
+    'B'.repeat(90) +
+    ' url https://example.com/a?token=secret123';
+  const sanitized = sanitizeUpstreamErrorText(dirty, 220);
+  assert.ok(!sanitized.includes('abc.def.ghi'));
+  assert.ok(!sanitized.includes('sk-1234567890abcdef'));
+  assert.ok(!sanitized.includes('token=secret123'));
+  assert.ok(sanitized.includes('[image-redacted]'));
+
+  const detail = extractUpstreamErrorDetail({
+    error: {
+      code: 'InvalidParameter',
+      param: 'size',
+      message: 'size invalid Bearer secretToken123 Request id: req-xyz-789',
+    },
+  });
+  assert.equal(detail.code, 'InvalidParameter');
+  assert.equal(detail.param, 'size');
+  assert.equal(detail.requestId, 'req-xyz-789');
+  assert.equal(detail.isSafetyBlocked, false);
+  assert.ok(detail.message && !detail.message.includes('secretToken123'));
+
+  process.env.TRYON_PROVIDER = 'volcengine';
+  process.env.TRYON_VOLCENGINE_API_KEY = 'ark-secret-diag-99999999';
+  process.env.TRYON_VOLCENGINE_FAST_MODEL = 'doubao-seedream-5-0-flash-260915';
+  const { user } = await registerAccount(
+    { username: 'speed_diag', email: 'speed_diag@example.com', password: 'Password123!' },
+    db,
+  );
+  const nowMs = Date.parse('2026-12-30T04:00:00.000Z');
+  const origWarn = console.warn;
+  console.warn = () => {};
+  try {
+    // JSON InvalidParameter surfaces code + param + sanitized message
+    await assert.rejects(
+      () =>
+        runTryOnForUser(
+          user.id,
+          {
+            avatarSource: 'L2_BLUR_FACE',
+            avatarImageDataUrl: pngDataUrl('avatar-diag-1'),
+            speedMode: 'fast',
+            slots: { top: { label: '衬衫', imageDataUrl: pngDataUrl('top-diag-1') } },
+          },
+          {
+            db,
+            nowMs,
+            fetchImpl: async () =>
+              new Response(
+                JSON.stringify({
+                  error: {
+                    code: 'InvalidParameter',
+                    param: 'size',
+                    message: 'Invalid size Bearer secretToken999 data:image/jpeg;base64,ABCDEFGH',
+                  },
+                }),
+                { status: 400, headers: { 'Content-Type': 'application/json' } },
+              ),
+          },
+        ),
+      (err: unknown) =>
+        err instanceof TryOnProviderError &&
+        err.message.includes('InvalidParameter') &&
+        err.message.includes('param: size') &&
+        !err.message.includes('secretToken999') &&
+        !err.message.includes('ABCDEFGH'),
+    );
+
+    // Non-JSON / empty 400 falls back cleanly
+    await assert.rejects(
+      () =>
+        runTryOnForUser(
+          user.id,
+          {
+            avatarSource: 'L2_BLUR_FACE',
+            avatarImageDataUrl: pngDataUrl('avatar-diag-2'),
+            speedMode: 'fast',
+            slots: { top: { label: '衬衫', imageDataUrl: pngDataUrl('top-diag-2') } },
+          },
+          {
+            db,
+            nowMs,
+            fetchImpl: async () => new Response('not json', { status: 400 }),
+          },
+        ),
+      (err: unknown) =>
+        err instanceof TryOnProviderError &&
+        err.message === '火山方舟拒绝了本次请求参数（HTTP 400）。',
+    );
+  } finally {
+    console.warn = origWarn;
+  }
+});
+
+test('DeepSeek review regressions: bare key scrubbing, URL userinfo/fragment, and DashScope poll uncertain billing wording', async () => {
+  // 1. Bare non-prefixed API key + api_key= + URL userinfo/fragment scrubbing
+  const bareKey = '9f8e7d6c5b4a3210fedcba9876543210';
+  const scrubbed = sanitizeUpstreamErrorText(
+    `echo ${bareKey} api_key=rawval999 https://user:pass@example.com/p#frag123`,
+    220,
+    [bareKey],
+  );
+  assert.ok(!scrubbed.includes(bareKey));
+  assert.ok(!scrubbed.includes('rawval999'));
+  assert.ok(!scrubbed.includes('user:pass'));
+  assert.ok(!scrubbed.includes('frag123'));
+
+  // 2. DashScope polling 400 safety block MUST NOT claim quota was unbilled
+  process.env.TRYON_PROVIDER = 'dashscope';
+  process.env.TRYON_DASHSCOPE_API_KEY = 'custom-plain-ds-key-8888';
+  process.env.DAILY_LIVE_TRYON_CAP = '10';
+  const { user } = await registerAccount(
+    { username: 'speed_ds_poll', email: 'speed_ds_poll@example.com', password: 'Password123!' },
+    db,
+  );
+  const nowMs = Date.parse('2026-12-30T04:00:00.000Z');
+  const origWarn = console.warn;
+  console.warn = () => {};
+  try {
+    await assert.rejects(
+      () =>
+        runTryOnForUser(
+          user.id,
+          {
+            avatarSource: 'L2_BLUR_FACE',
+            avatarImageDataUrl: pngDataUrl('avatar-ds-poll'),
+            speedMode: 'fast',
+            slots: { top: { label: '外套', imageDataUrl: pngDataUrl('top-ds-poll') } },
+          },
+          {
+            db,
+            nowMs,
+            pollIntervalMs: 0,
+            maxPollAttempts: 2,
+            fetchImpl: async (url) => {
+              if (String(url).includes('image-synthesis')) {
+                return new Response(JSON.stringify({ output: { task_id: 'task-ds-400' } }), {
+                  status: 200,
+                  headers: { 'Content-Type': 'application/json' },
+                });
+              }
+              return new Response(
+                JSON.stringify({
+                  code: 'DataInspectionFailed',
+                  message: 'Input content sensitive echo custom-plain-ds-key-8888',
+                }),
+                { status: 400, headers: { 'Content-Type': 'application/json' } },
+              );
+            },
+          },
+        ),
+      (err: unknown) =>
+        err instanceof TryOnProviderError &&
+        err.isClearlyUnbilled === false &&
+        err.message.includes('安全审核拦截') &&
+        err.message.includes('DataInspectionFailed') &&
+        err.message.includes('计费状态不确定') &&
+        !err.message.includes('本次未扣除每日免费额度') &&
+        !err.message.includes('custom-plain-ds-key-8888'),
+    );
+  } finally {
+    console.warn = origWarn;
+  }
+});
+
+test('Flash prompt sanitization & PolicyViolation auto-fallback to Pro model', async () => {
+  // 1. Prompt slot label sanitization
+  assert.equal(sanitizeTryOnPromptSlotLabel('ca899045a916c6a857cc179713a'), '');
+  assert.equal(sanitizeTryOnPromptSlotLabel('image'), '');
+  assert.equal(sanitizeTryOnPromptSlotLabel('pasted-screenshot'), '');
+  assert.equal(sanitizeTryOnPromptSlotLabel('mmexport1700000000000'), '');
+  assert.equal(sanitizeTryOnPromptSlotLabel('Screenshot 2024-10-10 at 12.34.56'), '');
+  assert.equal(sanitizeTryOnPromptSlotLabel('微信图片_20241010123456'), '');
+  assert.equal(sanitizeTryOnPromptSlotLabel('DSC_0001'), '');
+  assert.equal(sanitizeTryOnPromptSlotLabel('白色针织衫'), '白色针织衫');
+  assert.equal(sanitizeTryOnPromptSlotLabel('black wool coat'), 'black wool coat');
+
+  process.env.TRYON_PROVIDER = 'volcengine';
+  process.env.TRYON_VOLCENGINE_API_KEY = 'ark-fallback-secret-12345';
+  process.env.TRYON_VOLCENGINE_MODEL = 'doubao-seedream-5-0-pro-260628';
+  process.env.TRYON_VOLCENGINE_FAST_MODEL = 'doubao-seedream-5-0-flash-260915';
+  process.env.DAILY_LIVE_TRYON_CAP = '20';
+  const nowMs = Date.parse('2026-12-30T06:00:00.000Z');
+
+  // 2. Flash PolicyViolation -> auto-fallback to Pro succeeds, returns Pro model, deducts 1 credit
+  const { user: fbUser } = await registerAccount(
+    { username: 'speed_fb_ok', email: 'speed_fb_ok@example.com', password: 'Password123!' },
+    db,
+  );
+  const fbCalls: Array<{ model: unknown; prompt: unknown }> = [];
+  const origWarn = console.warn;
+  const warnLogs: unknown[][] = [];
+  console.warn = (...args: unknown[]) => {
+    warnLogs.push(args);
+  };
+  try {
+    const fbRes = await runTryOnForUser(
+      fbUser.id,
+      {
+        avatarSource: 'L2_BLUR_FACE',
+        avatarImageDataUrl: pngDataUrl('avatar-fb-ok'),
+        speedMode: 'fast',
+        slots: { top: { label: 'ca899045a916c6a857cc179713a', imageDataUrl: pngDataUrl('top-fb-ok') } },
+      },
+      {
+        db,
+        nowMs,
+        fetchImpl: async (_url, init) => {
+          const parsed = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+          fbCalls.push({ model: parsed.model, prompt: parsed.prompt });
+          if (fbCalls.length === 1) {
+            return new Response(
+              JSON.stringify({
+                error: {
+                  code: 'OutputImageSensitiveContentDetected.PolicyViolation',
+                  message: 'The request failed because the output image may be related to copyright restrictions.',
+                },
+              }),
+              { status: 400, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
+          return new Response(JSON.stringify({ data: [{ b64_json: pngBase64('res-pro-fb') }] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        },
+      },
+    );
+    assert.equal(fbCalls.length, 2);
+    assert.equal(fbCalls[0].model, 'doubao-seedream-5-0-flash-260915');
+    assert.equal(fbCalls[1].model, 'doubao-seedream-5-0-pro-260628');
+    assert.ok(!String(fbCalls[0].prompt).includes('ca899045a916c6a857cc179713a'));
+    assert.ok(String(fbCalls[0].prompt).includes('忽略并去除参考图中的品牌Logo'));
+    assert.equal(fbRes.model, 'doubao-seedream-5-0-pro-260628');
+    assert.equal(fbRes.freeTryOnCreditsRemaining, 2);
+    assert.ok(!JSON.stringify(warnLogs).includes('ark-fallback-secret-12345'));
+
+    // 3. Both Flash and Pro blocked by PolicyViolation -> stops after 2 calls, copyright message, quota rolled back
+    const { user: bothBlockedUser } = await registerAccount(
+      { username: 'speed_fb_fail', email: 'speed_fb_fail@example.com', password: 'Password123!' },
+      db,
+    );
+    let bothCalls = 0;
+    await assert.rejects(
+      () =>
+        runTryOnForUser(
+          bothBlockedUser.id,
+          {
+            avatarSource: 'L2_BLUR_FACE',
+            avatarImageDataUrl: pngDataUrl('avatar-fb-fail'),
+            speedMode: 'fast',
+            slots: { top: { label: '针织衫', imageDataUrl: pngDataUrl('top-fb-fail') } },
+          },
+          {
+            db,
+            nowMs,
+            fetchImpl: async () => {
+              bothCalls += 1;
+              return new Response(
+                JSON.stringify({
+                  error: {
+                    code: 'OutputImageSensitiveContentDetected.PolicyViolation',
+                    message: 'copyright restrictions',
+                  },
+                }),
+                { status: 400, headers: { 'Content-Type': 'application/json' } },
+              );
+            },
+          },
+        ),
+      (err: unknown) =>
+        err instanceof TryOnProviderError &&
+        err.isClearlyUnbilled === true &&
+        err.message.includes('版权或品牌标识审核拦截') &&
+        err.message.includes('OutputImageSensitiveContentDetected.PolicyViolation'),
+    );
+    assert.equal(bothCalls, 2);
+    const usageAfterRollback = await getUserDailyFreeTryOnUsage(bothBlockedUser.id, db, nowMs);
+    assert.equal(usageAfterRollback.remaining, 3);
+
+    // 4. Non-safety 400 / 401 / 429 / 500 on Flash MUST NOT fall back to Pro
+    for (const errCase of [
+      { status: 400, body: { error: { code: 'InvalidParameter', message: 'bad size' } } },
+      { status: 401, body: { error: { code: 'AuthFailed', message: 'bad key' } } },
+      { status: 429, body: { error: { code: 'RateLimit', message: 'slow down' } } },
+      { status: 500, body: { error: { code: 'ServerError', message: 'boom' } } },
+    ]) {
+      let calls = 0;
+      await assert.rejects(
+        () =>
+          runTryOnForUser(
+            fbUser.id,
+            {
+              avatarSource: 'L2_BLUR_FACE',
+              avatarImageDataUrl: pngDataUrl('avatar-no-fb'),
+              speedMode: 'fast',
+              byokApiKey: 'byok-no-fb-test-1234',
+              byokProvider: 'volcengine',
+              slots: { top: { label: '衬衫', imageDataUrl: pngDataUrl('top-no-fb') } },
+            },
+            {
+              db,
+              nowMs,
+              fetchImpl: async () => {
+                calls += 1;
+                return new Response(JSON.stringify(errCase.body), {
+                  status: errCase.status,
+                  headers: { 'Content-Type': 'application/json' },
+                });
+              },
+            },
+          ),
+      );
+      assert.equal(calls, 1, `HTTP ${errCase.status} must not fall back to Pro`);
+    }
+
+    // 5. Remaining timeout < 1000ms skips Pro fallback
+    let lowTimeoutCalls = 0;
+    await assert.rejects(
+      () =>
+        runTryOnForUser(
+          fbUser.id,
+          {
+            avatarSource: 'L2_BLUR_FACE',
+            avatarImageDataUrl: pngDataUrl('avatar-low-to'),
+            speedMode: 'fast',
+            byokApiKey: 'byok-low-to-test-1234',
+            byokProvider: 'volcengine',
+            slots: { top: { label: '衬衫', imageDataUrl: pngDataUrl('top-low-to') } },
+          },
+          {
+            db,
+            nowMs,
+            timeoutMs: 200,
+            fetchImpl: async () => {
+              lowTimeoutCalls += 1;
+              return new Response(
+                JSON.stringify({
+                  error: {
+                    code: 'OutputImageSensitiveContentDetected.PolicyViolation',
+                    message: 'copyright restrictions',
+                  },
+                }),
+                { status: 400, headers: { 'Content-Type': 'application/json' } },
+              );
+            },
+          },
+        ),
+    );
+    assert.equal(lowTimeoutCalls, 1, 'Insufficient remaining timeout must skip Pro fallback');
+  } finally {
+    console.warn = origWarn;
   }
 });

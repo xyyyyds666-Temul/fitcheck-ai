@@ -154,6 +154,14 @@ export function resolveConfiguredTryOnModel(
 }
 
 /**
+ * Volcengine Seedream Flash / Lite models reject `optimize_prompt_options.mode = "fast"`
+ * with HTTP 400 (`must be one of: standard`). Only send it for Pro / custom models.
+ */
+export function supportsVolcengineFastPromptOptimize(model: string): boolean {
+  return !/-(?:flash|lite)(?:[-_]|$)/i.test(model.trim());
+}
+
+/**
  * Strictly isolated Try-On API Key resolution.
  * MUST NEVER fall back to VLM keys (`DASHSCOPE_API_KEY`, `ZHIPU_API_KEY`).
  */
@@ -330,34 +338,220 @@ async function fetchJsonWithTimeout(
   return { status: response.status, ok: response.ok, body };
 }
 
-function mapUpstreamHttpFailure(status: number, contextLabel: string): TryOnProviderError {
+export interface UpstreamErrorDetail {
+  code: string | null;
+  param: string | null;
+  type: string | null;
+  message: string | null;
+  requestId: string | null;
+  isSafetyBlocked: boolean;
+  isCopyrightBlocked: boolean;
+}
+
+const UPSTREAM_COPYRIGHT_BLOCK_RE = /PolicyViolation|copyright|版权|商标|知识产权/i;
+const UPSTREAM_SAFETY_BLOCK_RE =
+  /SensitiveContent|ContentFilter|PrivacyInformation|PolicyViolation|InappropriateContent|inappropriate\s+content|DataInspectionFailed|Safety|Risk|违规|敏感|审核/i;
+
+export function sanitizeUpstreamErrorText(
+  raw: string,
+  maxLen = 220,
+  knownSecrets?: ReadonlyArray<string | null | undefined>,
+): string {
+  let text = raw;
+  if (knownSecrets && knownSecrets.length > 0) {
+    for (const secret of knownSecrets) {
+      const cleaned = secret?.trim();
+      if (cleaned && cleaned.length >= 6) {
+        text = text.replaceAll(cleaned, '[redacted-key]');
+      }
+    }
+  }
+
+  text = text
+    .replace(/data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=_\-]+/gi, '[image-redacted]')
+    .replace(/Bearer\s+[A-Za-z0-9._\-+/=]+/gi, 'Bearer [redacted]')
+    .replace(/((?:api[_-]?key|authorization|x-api-key|token)\s*[:=]\s*["']?)[^\s"',;}\]]+/gi, '$1[redacted]')
+    .replace(/\b(?:sk|ak|ark|key)[-_][A-Za-z0-9_\-]{8,}\b/gi, '[redacted]')
+    .replace(/(https?:\/\/)[^/\s:@]+:[^/\s@]+@/gi, '$1[redacted]@')
+    .replace(/(https?:\/\/[^\s?#]+)[?#][^\s]+/gi, '$1?[redacted]')
+    .replace(/[A-Za-z0-9+/=_\-]{80,}/g, '[redacted]')
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (text.length > maxLen) {
+    text = `${text.slice(0, maxLen)}…`;
+  }
+  return text;
+}
+
+export function extractUpstreamErrorDetail(
+  body: unknown,
+  knownSecrets?: ReadonlyArray<string | null | undefined>,
+): UpstreamErrorDetail {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return {
+      code: null,
+      param: null,
+      type: null,
+      message: null,
+      requestId: null,
+      isSafetyBlocked: false,
+      isCopyrightBlocked: false,
+    };
+  }
+
+  const root = body as Record<string, unknown>;
+  const errObj =
+    root.error && typeof root.error === 'object' && !Array.isArray(root.error)
+      ? (root.error as Record<string, unknown>)
+      : null;
+
+  const rawCode = typeof errObj?.code === 'string' ? errObj.code : typeof root.code === 'string' ? root.code : null;
+  const rawParam = typeof errObj?.param === 'string' ? errObj.param : null;
+  const rawType = typeof errObj?.type === 'string' ? errObj.type : null;
+  const rawMessage =
+    typeof errObj?.message === 'string'
+      ? errObj.message
+      : typeof root.message === 'string'
+        ? root.message
+        : null;
+
+  let rawRequestId: string | null =
+    typeof errObj?.request_id === 'string'
+      ? errObj.request_id
+      : typeof root.request_id === 'string'
+        ? root.request_id
+        : null;
+
+  let cleanedRawMessage = rawMessage;
+  if (rawMessage) {
+    const reqMatch = /Request id:\s*([A-Za-z0-9_-]+)/i.exec(rawMessage);
+    if (reqMatch) {
+      if (!rawRequestId) rawRequestId = reqMatch[1];
+      cleanedRawMessage = rawMessage.replace(/\s*Request id:\s*[A-Za-z0-9_-]+\.?\s*/gi, ' ').trim();
+    }
+  }
+
+  const code = rawCode ? sanitizeUpstreamErrorText(rawCode, 80, knownSecrets) || null : null;
+  const param = rawParam ? sanitizeUpstreamErrorText(rawParam, 80, knownSecrets) || null : null;
+  const type = rawType ? sanitizeUpstreamErrorText(rawType, 60, knownSecrets) || null : null;
+  const requestId = rawRequestId
+    ? sanitizeUpstreamErrorText(rawRequestId, 80, knownSecrets) || null
+    : null;
+  const message = cleanedRawMessage
+    ? sanitizeUpstreamErrorText(cleanedRawMessage, 220, knownSecrets) || null
+    : null;
+
+  const combined = [code, type, message].filter(Boolean).join(' ');
+  const isCopyrightBlocked = UPSTREAM_COPYRIGHT_BLOCK_RE.test(combined);
+  const isSafetyBlocked = UPSTREAM_SAFETY_BLOCK_RE.test(combined) || isCopyrightBlocked;
+
+  return {
+    code,
+    param,
+    type,
+    message,
+    requestId,
+    isSafetyBlocked,
+    isCopyrightBlocked,
+  };
+}
+
+function mapUpstreamHttpFailure(
+  status: number,
+  contextLabel: string,
+  body?: unknown,
+  logMeta?: {
+    provider: TryOnProviderKind;
+    model: string;
+    apiKey?: string | null;
+    isClearlyUnbilledOverride?: boolean;
+  },
+): TryOnProviderError {
+  const knownSecrets = logMeta?.apiKey ? [logMeta.apiKey] : undefined;
+  const detail = extractUpstreamErrorDetail(body, knownSecrets);
+  console.warn('[tryon-provider] upstream HTTP failure', {
+    provider: logMeta?.provider ?? 'unknown',
+    model: logMeta?.model ?? 'unknown',
+    status,
+    upstreamCode: detail.code,
+    upstreamParam: detail.param,
+    requestId: detail.requestId,
+    upstreamMessage: detail.message,
+  });
+
+  const forceUncertain = logMeta?.isClearlyUnbilledOverride === false;
+  const billingNote = forceUncertain
+    ? '计费状态不确定，已保守保留当日额度计数'
+    : '本次未扣除每日免费额度';
+
   if (status === 401 || status === 403) {
+    const suffix = detail.code ? `（${detail.code}）` : '';
+    const uncertainSuffix = forceUncertain ? `（${billingNote}）` : '';
     return new TryOnProviderError(
       'UPSTREAM_AUTH_FAILED',
-      `${contextLabel}密钥无效或无权限，请检查试穿专用 API Key。`,
+      `${contextLabel}密钥无效或无权限${suffix}，请检查试穿专用 API Key。${uncertainSuffix}`,
       401,
-      { isClearlyUnbilled: true },
+      { isClearlyUnbilled: !forceUncertain },
     );
   }
   if (status === 429) {
+    const suffix = detail.code ? `（${detail.code}）` : '';
+    const uncertainSuffix = forceUncertain ? `（${billingNote}）` : '';
     return new TryOnProviderError(
       'UPSTREAM_RATE_LIMITED',
-      `${contextLabel}触发限流，请稍后再试。`,
+      `${contextLabel}触发限流${suffix}，请稍后再试。${uncertainSuffix}`,
       429,
-      { isClearlyUnbilled: true },
+      { isClearlyUnbilled: !forceUncertain },
     );
   }
   if (status >= 400 && status < 500) {
+    if (detail.isCopyrightBlocked) {
+      const codeTag = detail.code ? `（${detail.code}）` : '';
+      const reason = detail.message || '输出画面可能涉及版权或品牌标识限制';
+      return new TryOnProviderError(
+        'UPSTREAM_BAD_REQUEST',
+        `${contextLabel}触发版权或品牌标识审核拦截${codeTag}：${reason}。常见于单品含明显大牌 Logo / 卡通 IP / 电商水印，或底图命中版权模特图库；建议裁剪掉角落水印或更换无明显 Logo 的单品/自拍全身照后重试（${billingNote}）。`,
+        502,
+        { isClearlyUnbilled: !forceUncertain },
+      );
+    }
+    if (detail.isSafetyBlocked) {
+      const codeTag = detail.code ? `（${detail.code}）` : '';
+      const reason = detail.message || '输入图片或生成画面未通过平台安全/隐私策略';
+      return new TryOnProviderError(
+        'UPSTREAM_BAD_REQUEST',
+        `${contextLabel}触发内容/实人安全审核拦截${codeTag}：${reason}。请更换一张清晰正面、着装常规的全身照或商品图后重试（${billingNote}）。`,
+        502,
+        { isClearlyUnbilled: !forceUncertain },
+      );
+    }
+    if (detail.code || detail.param || detail.message) {
+      const tag = [detail.code, detail.param ? `param: ${detail.param}` : null]
+        .filter(Boolean)
+        .join(' / ');
+      const suffix = tag ? `，${tag}` : '';
+      const msgPart = detail.message ? `：${detail.message}` : '。';
+      const uncertainSuffix = forceUncertain ? `（${billingNote}）` : '';
+      return new TryOnProviderError(
+        'UPSTREAM_BAD_REQUEST',
+        `${contextLabel}拒绝了本次请求参数（HTTP ${status}${suffix}）${msgPart}${uncertainSuffix}`,
+        502,
+        { isClearlyUnbilled: !forceUncertain },
+      );
+    }
     return new TryOnProviderError(
       'UPSTREAM_BAD_REQUEST',
-      `${contextLabel}拒绝了本次请求参数（HTTP ${status}）。`,
+      `${contextLabel}拒绝了本次请求参数（HTTP ${status}）${forceUncertain ? `，${billingNote}。` : '。'}`,
       502,
-      { isClearlyUnbilled: true },
+      { isClearlyUnbilled: !forceUncertain },
     );
   }
+  const suffix = detail.code ? `，${detail.code}` : '';
   return new TryOnProviderError(
     'UPSTREAM_HTTP_ERROR',
-    `${contextLabel}服务异常（HTTP ${status}），计费状态不确定。`,
+    `${contextLabel}服务异常（HTTP ${status}${suffix}），计费状态不确定。`,
     502,
     { isClearlyUnbilled: false },
   );
@@ -563,7 +757,11 @@ async function runDashScopeTryOn(
   const upstreamSubmitMs = elapsedMsSince(submitStartMs);
 
   if (!submitRes.ok) {
-    throw mapUpstreamHttpFailure(submitRes.status, '阿里云百炼');
+    throw mapUpstreamHttpFailure(submitRes.status, '阿里云百炼', submitRes.body, {
+      provider: 'dashscope',
+      model,
+      apiKey,
+    });
   }
 
   const submitObj = (submitRes.body ?? {}) as { output?: { task_id?: string; image_url?: string } };
@@ -641,9 +839,11 @@ async function runDashScopeTryOn(
     }
 
     if (!pollRes.ok) {
-      const mapped = mapUpstreamHttpFailure(pollRes.status, '阿里云百炼任务查询');
-      throw new TryOnProviderError(mapped.code, mapped.message, mapped.statusCode, {
-        isClearlyUnbilled: false,
+      throw mapUpstreamHttpFailure(pollRes.status, '阿里云百炼任务查询', pollRes.body, {
+        provider: 'dashscope',
+        model,
+        apiKey,
+        isClearlyUnbilledOverride: false,
       });
     }
     const pollObj = (pollRes.body ?? {}) as {
@@ -693,12 +893,35 @@ async function runDashScopeTryOn(
   );
 }
 
+/**
+ * Strips generic clipboard placeholders and random hex/alphanumeric hash filenames
+ * so they do not pollute the try-on image generation prompt.
+ */
+export function sanitizeTryOnPromptSlotLabel(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (
+    /^(image|pasted-screenshot|blob|img[_-]?\d+|screenshot([_\s-]+\d+.*)?|wx_camera_\d+|mmexport\d+|dsc[_-]?\d+|dcim[_-]?\d+|微信图片[_-]?\d.*)$/i.test(
+      trimmed,
+    )
+  ) {
+    return '';
+  }
+  if (/^[a-f0-9]{12,}$/i.test(trimmed)) {
+    return '';
+  }
+  if (/^[a-z0-9_-]{16,}$/i.test(trimmed) && /\d/.test(trimmed)) {
+    return '';
+  }
+  return trimmed;
+}
+
 async function runVolcengineTryOn(
   input: TryOnProviderRequest,
   apiKey: string,
   model: string,
   speedMode: TryOnSpeedMode,
-): Promise<{ resultImageDataUrl: string; timings: TryOnProviderTimings }> {
+): Promise<{ resultImageDataUrl: string; model: string; timings: TryOnProviderTimings }> {
   const fetchImpl = input.fetchImpl ?? fetch;
   const timeoutMs = resolveTryOnTimeoutMs(input.timeoutMs);
   const personImageDataUrl = input.avatarImage?.canonicalDataUrl;
@@ -723,9 +946,7 @@ async function runVolcengineTryOn(
   const slotDescriptions: string[] = [];
 
   for (const s of input.activeSlots) {
-    const cleanLabel = /^(image|pasted-screenshot|blob)$/i.test(s.label.trim())
-      ? ''
-      : s.label.trim();
+    const cleanLabel = sanitizeTryOnPromptSlotLabel(s.label);
     const roleLabel = slotLabelZh[s.slot];
     if (s.image?.canonicalDataUrl) {
       referenceImages.push(s.image.canonicalDataUrl);
@@ -740,7 +961,7 @@ async function runVolcengineTryOn(
     }
   }
 
-  const prompt = `图1是原始人物底座。请严格保持图1人物的面部特征、发型、身材比例、姿势与背景环境完全不变，按真实穿着比例与自然光影完成换装叠穿：${slotDescriptions.join('；')}。保留各单品的真实款式、颜色与材质细节，不要美颜瘦身，不要改变人脸。`;
+  const prompt = `图1是原始人物底座。请严格保持图1人物的面部特征、发型、身材比例、姿势与背景环境完全不变，按真实穿着比例与自然光影完成换装叠穿：${slotDescriptions.join('；')}。仅参考各单品的版型、剪裁、主色调与面料质感，自动忽略并去除参考图中的品牌Logo、商标文字、吊牌与平台水印，保持画面干净无文字，不要美颜瘦身，不要改变人脸。`;
 
   const basePayload: Record<string, unknown> = {
     model,
@@ -750,11 +971,13 @@ async function runVolcengineTryOn(
     response_format: resolveVolcengineResponseFormat(),
     watermark: false,
   };
-  const initialPayload: Record<string, unknown> =
-    speedMode === 'fast'
-      ? { ...basePayload, optimize_prompt_options: { mode: 'fast' } }
-      : basePayload;
+  const sendFastOptimize =
+    speedMode === 'fast' && supportsVolcengineFastPromptOptimize(model);
+  const initialPayload: Record<string, unknown> = sendFastOptimize
+    ? { ...basePayload, optimize_prompt_options: { mode: 'fast' } }
+    : basePayload;
 
+  let effectiveModel = model;
   const inferStartMs = Date.now();
   let res = await fetchJsonWithTimeout(
     VOLCENGINE_IMAGE_GENERATION_URL,
@@ -770,27 +993,70 @@ async function runVolcengineTryOn(
     fetchImpl,
   );
 
-  // Safe compatibility fallback: retry ONCE without optimize_prompt_options only on unbilled HTTP 400.
-  if (!res.ok && res.status === 400 && speedMode === 'fast') {
-    const remainingMs = Math.max(100, timeoutMs - elapsedMsSince(inferStartMs));
-    res = await fetchJsonWithTimeout(
-      VOLCENGINE_IMAGE_GENERATION_URL,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
+  // Safe compatibility fallback: retry ONCE without optimize_prompt_options only on non-safety HTTP 400.
+  if (!res.ok && res.status === 400 && sendFastOptimize) {
+    const firstErr = extractUpstreamErrorDetail(res.body);
+    if (!firstErr.isSafetyBlocked) {
+      const remainingMs = Math.max(100, timeoutMs - elapsedMsSince(inferStartMs));
+      res = await fetchJsonWithTimeout(
+        VOLCENGINE_IMAGE_GENERATION_URL,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify(basePayload),
         },
-        body: JSON.stringify(basePayload),
-      },
-      remainingMs,
-      fetchImpl,
-    );
+        remainingMs,
+        fetchImpl,
+      );
+    }
+  }
+
+  // Safe Flash/Lite -> Pro fallback: only when an unbilled HTTP 400 safety/copyright block occurs on a Flash/Lite model.
+  const fallbackQualityModel = resolveConfiguredTryOnModel('volcengine', 'quality');
+  if (
+    !res.ok &&
+    res.status === 400 &&
+    speedMode === 'fast' &&
+    !supportsVolcengineFastPromptOptimize(effectiveModel) &&
+    fallbackQualityModel !== effectiveModel
+  ) {
+    const firstErr = extractUpstreamErrorDetail(res.body, [apiKey]);
+    const remainingMs = timeoutMs - elapsedMsSince(inferStartMs);
+    if (firstErr.isSafetyBlocked && remainingMs >= 1_000) {
+      console.warn('[tryon-provider] fast model safety/copyright block, falling back to quality model', {
+        provider: 'volcengine',
+        fromModel: effectiveModel,
+        toModel: fallbackQualityModel,
+        upstreamCode: firstErr.code,
+        requestId: firstErr.requestId,
+      });
+      effectiveModel = fallbackQualityModel;
+      res = await fetchJsonWithTimeout(
+        VOLCENGINE_IMAGE_GENERATION_URL,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify({ ...basePayload, model: effectiveModel }),
+        },
+        remainingMs,
+        fetchImpl,
+      );
+    }
   }
   const upstreamInferMs = elapsedMsSince(inferStartMs);
 
   if (!res.ok) {
-    throw mapUpstreamHttpFailure(res.status, '火山方舟');
+    throw mapUpstreamHttpFailure(res.status, '火山方舟', res.body, {
+      provider: 'volcengine',
+      model: effectiveModel,
+      apiKey,
+    });
   }
 
   const bodyObj = (res.body ?? {}) as {
@@ -813,6 +1079,7 @@ async function runVolcengineTryOn(
     const resultImageDataUrl = assertValidResultDataUrl(`data:${detectedMime};base64,${cleanedB64}`);
     return {
       resultImageDataUrl,
+      model: effectiveModel,
       timings: {
         upstreamSubmitMs: 0,
         upstreamInferMs,
@@ -825,6 +1092,7 @@ async function runVolcengineTryOn(
     const resultImageDataUrl = await fetchImageUrlAsDataUrl(first.url, timeoutMs, fetchImpl);
     return {
       resultImageDataUrl,
+      model: effectiveModel,
       timings: {
         upstreamSubmitMs: 0,
         upstreamInferMs,
@@ -870,6 +1138,10 @@ export async function generateTryOnWithProvider(
     return { resultImageDataUrl, provider, model, usedByok, speedMode, timings };
   }
 
-  const { resultImageDataUrl, timings } = await runVolcengineTryOn(input, apiKey, model, speedMode);
-  return { resultImageDataUrl, provider, model, usedByok, speedMode, timings };
+  const {
+    resultImageDataUrl,
+    model: resolvedModel,
+    timings,
+  } = await runVolcengineTryOn(input, apiKey, model, speedMode);
+  return { resultImageDataUrl, provider, model: resolvedModel, usedByok, speedMode, timings };
 }

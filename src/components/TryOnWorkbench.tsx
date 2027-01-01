@@ -1145,7 +1145,7 @@ export function TryOnWorkbench({
         }
         setShowQuotaModal(true);
         setErrorMessage(data.message ?? '今日免费试穿额度已用完。');
-        setErrorDiagnosis(diagnoseTryOnError(data.error, res.status));
+        setErrorDiagnosis(diagnoseTryOnError(data.error, res.status, data.message));
         return;
       }
 
@@ -1153,7 +1153,7 @@ export function TryOnWorkbench({
         setPlaceholderPreviewUrl(null);
         const msg = data.message ?? '试穿生成失败，请稍后重试。';
         setErrorMessage(msg);
-        setErrorDiagnosis(diagnoseTryOnError(data.error, res.status));
+        setErrorDiagnosis(diagnoseTryOnError(data.error, res.status, data.message));
         setShowErrorModal(true);
         // Refresh live quota so conservative timeout deductions reflect immediately in UI.
         void fetch('/api/quota', { cache: 'no-store' })
