@@ -3,42 +3,296 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import {
-  HERO_FACE_SAFE_ZONE,
   POSTER_HEIGHT,
-  POSTER_THEMES,
-  POSTER_THEME_LIST,
+  POSTER_ITEM_NAME_MAX_LEN,
+  POSTER_ITEM_PRICE_MAX_LEN,
+  POSTER_LEFT_WIDTH,
+  POSTER_MAX_ITEMS,
+  POSTER_MODE,
+  POSTER_RIGHT_WIDTH,
+  POSTER_RIGHT_X,
+  POSTER_TITLE_MAX_LEN,
   POSTER_WIDTH,
-  type PosterThemeId,
-  buildPosterLayoutStorageKey,
+  buildPosterEditStorageKey,
   calculatePosterTotalCents,
-  clampPosterOffset,
-  computePaddingCompensatedStickerRect,
-  enforceBottomLayer,
+  drawOutfitPoster,
   formatPosterPrice,
-  getDefaultPosterBoxes,
-  getDefaultPosterElementText,
-  getLockedBottomElementId,
-  getRotatedBoundingBox,
+  formatPosterPriceOptional,
+  getDefaultPosterItemName,
+  getDefaultPosterItemPrice,
+  getSplitLookbookSlots,
   isOpaqueGarmentFilename,
-  normalizePosterLayoutState,
-  resolvePosterZOrder,
+  normalizePosterEditState,
+  resolvePosterItemCaption,
+  sliceCodePoints,
   truncateText,
 } from '../src/lib/outfit-poster.ts';
 
-test('poster canvas dimensions stay 1080x1350 (4:5) with 3 editorial templates', () => {
+function createMockCanvasContext() {
+  const fillRectCalls: Array<{ x: number; y: number; w: number; h: number; fillStyle: string }> = [];
+  const fillTextCalls: Array<{ text: string; x: number; y: number; fillStyle: string }> = [];
+  const drawImageCalls: Array<{ dx: number; dy: number; dw: number; dh: number }> = [];
+
+  const ctx = {
+    fillStyle: '',
+    strokeStyle: '',
+    font: '',
+    textAlign: 'left',
+    textBaseline: 'alphabetic',
+    imageSmoothingEnabled: false,
+    imageSmoothingQuality: 'low',
+    save() {},
+    restore() {},
+    beginPath() {},
+    rect() {},
+    clip() {},
+    clearRect() {},
+    fillRect(x: number, y: number, w: number, h: number) {
+      fillRectCalls.push({ x, y, w, h, fillStyle: String(this.fillStyle) });
+    },
+    fillText(text: string, x: number, y: number) {
+      fillTextCalls.push({ text, x, y, fillStyle: String(this.fillStyle) });
+    },
+    measureText(text: string) {
+      return { width: Array.from(text).length * 10 };
+    },
+    drawImage(...args: number[]) {
+      // Supports both 5-arg and 9-arg overloads
+      if (args.length === 9) {
+        drawImageCalls.push({ dx: args[5], dy: args[6], dw: args[7], dh: args[8] });
+      } else if (args.length === 5) {
+        drawImageCalls.push({ dx: args[1], dy: args[2], dw: args[3], dh: args[4] });
+      }
+    },
+  };
+
+  return {
+    ctx: ctx as unknown as CanvasRenderingContext2D,
+    fillRectCalls,
+    fillTextCalls,
+    drawImageCalls,
+  };
+}
+
+// 1. Single mode & canvas dimensions
+test('poster uses single split-lookbook mode on 1080x1350 with non-overlapping left/right columns', () => {
+  assert.equal(POSTER_MODE, 'split-lookbook');
   assert.equal(POSTER_WIDTH, 1080);
   assert.equal(POSTER_HEIGHT, 1350);
-  assert.equal(POSTER_THEME_LIST.length, 3);
-  assert.deepEqual(
-    POSTER_THEME_LIST.map((t) => t.id),
-    ['editorial-pink', 'sky-scrapbook', 'kraft-lookbook'],
-  );
-  assert.equal(POSTER_THEMES['editorial-pink'].label, '粉樱杂志');
-  assert.equal(POSTER_THEMES['sky-scrapbook'].label, '天空手账');
-  assert.equal(POSTER_THEMES['kraft-lookbook'].label, '牛皮纸图鉴');
+  assert.equal(POSTER_LEFT_WIDTH, 675);
+  assert.equal(POSTER_RIGHT_X, 675);
+  assert.equal(POSTER_RIGHT_WIDTH, 405);
+  assert.equal(POSTER_LEFT_WIDTH + POSTER_RIGHT_WIDTH, POSTER_WIDTH);
+  assert.equal(POSTER_MAX_ITEMS, 5);
 });
 
-test('formatPosterPrice preserves cent precision without rounding 19.99 to 20.0', () => {
+// 2. Adaptive 1..5 item layout inside right column bounds with zero overlap
+test('getSplitLookbookSlots lays out 1..5 items inside right column with positive dims and no overlap', () => {
+  assert.deepEqual(getSplitLookbookSlots(0), []);
+  assert.deepEqual(getSplitLookbookSlots(-2), []);
+  assert.equal(getSplitLookbookSlots(9).length, 5);
+
+  for (let count = 1; count <= 5; count += 1) {
+    const slots = getSplitLookbookSlots(count);
+    assert.equal(slots.length, count);
+
+    for (let i = 0; i < slots.length; i += 1) {
+      const s = slots[i];
+      assert.equal(s.index, i);
+      assert.ok(s.imgW > 0 && s.imgH > 0, `count=${count} i=${i} image dims must be positive`);
+      assert.ok(s.captionW > 0 && s.captionHeight > 0, `count=${count} i=${i} caption dims must be positive`);
+      assert.ok(s.imgX >= POSTER_RIGHT_X, `count=${count} i=${i} imgX must stay in right panel`);
+      assert.ok(s.imgX + s.imgW <= POSTER_WIDTH, `count=${count} i=${i} img right edge overflow`);
+      assert.ok(s.captionX >= POSTER_RIGHT_X && s.captionX + s.captionW <= POSTER_WIDTH);
+      assert.ok(s.imgY >= 148 && s.captionTop + s.captionHeight <= 1314);
+      // Image box strictly above caption box
+      assert.ok(s.imgY + s.imgH < s.captionTop);
+      // Caption stays inside slot height
+      assert.ok(s.captionTop + s.captionHeight <= s.slotTop + s.slotHeight + 0.01);
+
+      if (i > 0) {
+        const prev = slots[i - 1];
+        assert.ok(
+          prev.slotTop + prev.slotHeight < s.slotTop,
+          `count=${count} slot ${i - 1} overlaps slot ${i}`,
+        );
+      }
+    }
+  }
+});
+
+// 3. Default name & price formatting + opaque filename fallback
+test('default garment name preserves real names and replaces opaque filenames with slotLabel', () => {
+  assert.equal(isOpaqueGarmentFilename('75de9a661292241a'), true);
+  assert.equal(isOpaqueGarmentFilename('download'), true);
+  assert.equal(isOpaqueGarmentFilename('IMG_20261230_1234'), true);
+  assert.equal(isOpaqueGarmentFilename('12345678'), true);
+  assert.equal(isOpaqueGarmentFilename('抽绳马夹无袖背心'), false);
+
+  assert.equal(
+    getDefaultPosterItemName({ slotLabel: '上装', name: '75de9a661292241a', priceYuan: 199, imageUrl: null }),
+    '上装',
+  );
+  assert.equal(
+    getDefaultPosterItemName({ slotLabel: '外套', name: '米白羊羔毛外套', priceYuan: null, imageUrl: null }),
+    '米白羊羔毛外套',
+  );
+  assert.equal(
+    getDefaultPosterItemPrice({ slotLabel: '上装', name: '针织衫', priceYuan: 199, imageUrl: null }),
+    '¥ 199',
+  );
+});
+
+// 4. Editable title, item name, and price + blank hiding + drawOutfitPoster integration
+test('resolvePosterItemCaption and drawOutfitPoster render split panels, edited captions, and hide blank lines', () => {
+  const personImg = { width: 800, height: 1200 } as unknown as HTMLImageElement;
+  const garmentImg = { width: 500, height: 500 } as unknown as HTMLImageElement;
+
+  const items = [
+    { slotLabel: '上装', name: '原名上衣', priceYuan: 199, imageUrl: null, image: garmentImg },
+    { slotLabel: '下装', name: '原名长裙', priceYuan: 259.5, imageUrl: null, image: garmentImg },
+  ];
+
+  // Override item 0 name+price; hide item 1 price by setting empty string
+  const edits = {
+    title: 'muhan',
+    items: {
+      '0': { name: '抽绳马夹背心', price: '¥ 168' },
+      '1': { name: '碎花长裙', price: '' },
+    },
+  };
+
+  assert.deepEqual(resolvePosterItemCaption(items[0], 0, edits), {
+    name: '抽绳马夹背心',
+    price: '¥ 168',
+  });
+  assert.deepEqual(resolvePosterItemCaption(items[1], 1, edits), {
+    name: '碎花长裙',
+    price: '',
+  });
+
+  const { ctx, fillRectCalls, fillTextCalls, drawImageCalls } = createMockCanvasContext();
+  drawOutfitPoster({
+    ctx,
+    width: POSTER_WIDTH,
+    height: POSTER_HEIGHT,
+    title: 'LOOK 01',
+    personImage: personImg,
+    items,
+    edits,
+  });
+
+  // Right column filled pure white starting at x=675
+  assert.ok(
+    fillRectCalls.some(
+      (r) => r.x === POSTER_RIGHT_X && r.y === 0 && r.w === POSTER_RIGHT_WIDTH && r.h === POSTER_HEIGHT && r.fillStyle === '#ffffff',
+    ),
+    'right panel must fill pure #ffffff',
+  );
+
+  // Person photo drawn full-bleed into left column
+  assert.ok(
+    drawImageCalls.some((d) => d.dx === 0 && d.dy === 0 && d.dw === POSTER_LEFT_WIDTH && d.dh === POSTER_HEIGHT),
+    'person image must fill left column',
+  );
+
+  // All garment images drawn strictly in right column
+  const rightDrawCalls = drawImageCalls.filter((d) => d.dx >= POSTER_RIGHT_X);
+  assert.equal(rightDrawCalls.length, 2);
+
+  const renderedTexts = fillTextCalls.map((t) => t.text);
+  assert.ok(renderedTexts.includes('muhan'));
+  assert.ok(renderedTexts.includes('抽绳马夹背心'));
+  assert.ok(renderedTexts.includes('¥ 168'));
+  assert.ok(renderedTexts.includes('碎花长裙'));
+  // Empty price override hides the default price line
+  assert.ok(!renderedTexts.includes('¥ 259.5'));
+  assert.ok(!renderedTexts.includes('LOOK 01'));
+});
+
+// 5. Zero cutout dependency in poster module and modal
+test('poster module and modal do not import or invoke cutout helpers', () => {
+  const libSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'lib', 'outfit-poster.ts'), 'utf8');
+  const modalSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'OutfitPosterModal.tsx'), 'utf8');
+
+  for (const forbidden of ['poster-cutout', 'cutoutPersonLocally', 'createDieCutStickerCanvas', 'editorial-pink', 'sky-scrapbook', 'kraft-lookbook']) {
+    assert.equal(libSrc.includes(forbidden), false, `outfit-poster.ts must not reference ${forbidden}`);
+    assert.equal(modalSrc.includes(forbidden), false, `OutfitPosterModal.tsx must not reference ${forbidden}`);
+  }
+});
+
+// 6. Boundary cases: 0 items, null person image, >5 items truncated cleanly
+test('drawOutfitPoster handles 0 items, null person image, and >5 items without throwing', () => {
+  const emptyMock = createMockCanvasContext();
+  assert.doesNotThrow(() =>
+    drawOutfitPoster({
+      ctx: emptyMock.ctx,
+      width: POSTER_WIDTH,
+      height: POSTER_HEIGHT,
+      title: 'LOOK 01',
+      personImage: null,
+      items: [],
+    }),
+  );
+  const emptyTexts = emptyMock.fillTextCalls.map((t) => t.text);
+  assert.ok(emptyTexts.includes('暂无试穿人物图'));
+  assert.ok(emptyTexts.includes('请先添加穿搭单品'));
+
+  const manyItems = Array.from({ length: 7 }, (_, i) => ({
+    slotLabel: `槽位${i + 1}`,
+    name: `单品${i + 1}`,
+    priceYuan: 100 + i,
+    imageUrl: null,
+    image: null,
+  }));
+  const manyMock = createMockCanvasContext();
+  assert.doesNotThrow(() =>
+    drawOutfitPoster({
+      ctx: manyMock.ctx,
+      width: POSTER_WIDTH,
+      height: POSTER_HEIGHT,
+      title: '',
+      personImage: null,
+      items: manyItems,
+    }),
+  );
+  const manyTexts = manyMock.fillTextCalls.map((t) => t.text);
+  assert.ok(manyTexts.includes('单品5'));
+  assert.ok(!manyTexts.includes('单品6'));
+  assert.ok(!manyTexts.includes('单品7'));
+});
+
+// 7. Code-point safe truncation for long text & Emoji
+test('sliceCodePoints, truncateText, and normalizePosterEditState clamp without splitting Emoji surrogates', () => {
+  const fakeCtx = {
+    measureText(str: string) {
+      return { width: Array.from(str).length * 10 };
+    },
+  } as unknown as CanvasRenderingContext2D;
+
+  const truncated = truncateText(fakeCtx, '法式连衣裙👗✨🎀', 70);
+  assert.equal(truncated, '法式连衣裙👗…');
+  assert.ok(!/[\uD800-\uDBFF]$/.test(truncated.slice(0, -1)));
+
+  const longEmojiTitle = '👗'.repeat(POSTER_TITLE_MAX_LEN + 10);
+  const longEmojiName = '✨'.repeat(POSTER_ITEM_NAME_MAX_LEN + 10);
+  const longEmojiPrice = '¥'.repeat(POSTER_ITEM_PRICE_MAX_LEN + 10);
+
+  assert.equal(Array.from(sliceCodePoints(longEmojiTitle, POSTER_TITLE_MAX_LEN)).length, POSTER_TITLE_MAX_LEN);
+  const normalized = normalizePosterEditState({
+    title: longEmojiTitle,
+    items: {
+      '0': { name: longEmojiName, price: longEmojiPrice },
+    },
+  });
+  assert.ok(normalized);
+  assert.equal(Array.from(normalized.title ?? '').length, POSTER_TITLE_MAX_LEN);
+  assert.equal(Array.from(normalized.items['0']?.name ?? '').length, POSTER_ITEM_NAME_MAX_LEN);
+  assert.equal(Array.from(normalized.items['0']?.price ?? '').length, POSTER_ITEM_PRICE_MAX_LEN);
+});
+
+// 8. Price formatting & edge values
+test('formatPosterPriceOptional and calculatePosterTotalCents handle cent precision and invalid prices', () => {
   assert.equal(formatPosterPrice(19.99), '¥ 19.99');
   assert.equal(formatPosterPrice(99.95), '¥ 99.95');
   assert.equal(formatPosterPrice(120), '¥ 120');
@@ -46,10 +300,17 @@ test('formatPosterPrice preserves cent precision without rounding 19.99 to 20.0'
   assert.equal(formatPosterPrice(0), '待填价格');
   assert.equal(formatPosterPrice(-10), '待填价格');
   assert.equal(formatPosterPrice(null), '待填价格');
-  assert.equal(formatPosterPrice(undefined), '待填价格');
-});
 
-test('calculatePosterTotalCents sums accurately in integer cents across valid items', () => {
+  assert.equal(formatPosterPriceOptional(19.99), '¥ 19.99');
+  assert.equal(formatPosterPriceOptional(99.95), '¥ 99.95');
+  assert.equal(formatPosterPriceOptional(120), '¥ 120');
+  assert.equal(formatPosterPriceOptional(45.5), '¥ 45.5');
+  assert.equal(formatPosterPriceOptional(0), '');
+  assert.equal(formatPosterPriceOptional(-10), '');
+  assert.equal(formatPosterPriceOptional(null), '');
+  assert.equal(formatPosterPriceOptional(undefined), '');
+  assert.equal(formatPosterPriceOptional(Number.NaN), '');
+
   const totalCents = calculatePosterTotalCents([
     { slotLabel: '上装', name: '白衬衫', priceYuan: 19.99, imageUrl: null },
     { slotLabel: '下装', name: '阔腿裤', priceYuan: 99.95, imageUrl: null },
@@ -57,288 +318,43 @@ test('calculatePosterTotalCents sums accurately in integer cents across valid it
     { slotLabel: '鞋子', name: '乐福鞋', priceYuan: 0, imageUrl: null },
   ]);
   assert.equal(totalCents, 11994);
-  assert.equal(formatPosterPrice(totalCents / 100), '¥ 119.94');
   assert.equal(calculatePosterTotalCents([]), 0);
 });
 
-test('truncateText slices by code points so emoji are never split into broken surrogates', () => {
-  const fakeCtx = {
-    measureText(str: string) {
-      return { width: Array.from(str).length * 10 };
+// 9. Corrupted JSON / invalid fields normalization
+test('normalizePosterEditState rejects invalid structures, out-of-range keys, and prototype pollution', () => {
+  assert.equal(normalizePosterEditState(null), null);
+  assert.equal(normalizePosterEditState('bad'), null);
+  assert.equal(normalizePosterEditState([]), null);
+
+  const dirty = JSON.parse(
+    '{"title":123,"items":{"0":{"name":"毛衣","price":99},"4":{"price":"¥ 88"},"99":{"name":"越界"},"__proto__":{"name":"hack"},"1":"bad"}}',
+  );
+  const parsed = normalizePosterEditState(dirty);
+  assert.deepEqual(parsed, {
+    items: {
+      '0': { name: '毛衣' },
+      '4': { price: '¥ 88' },
     },
-  } as unknown as CanvasRenderingContext2D;
-
-  const result = truncateText(fakeCtx, '法式连衣裙👗✨🎀', 70);
-  assert.equal(result, '法式连衣裙👗…');
-  assert.ok(!/[\uD800-\uDBFF]$/.test(result.slice(0, -1)));
-  assert.equal(truncateText(fakeCtx, '短名', 100), '短名');
+  });
+  assert.equal(Object.prototype.hasOwnProperty.call(parsed?.items ?? {}, '__proto__'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(parsed?.items ?? {}, '99'), false);
 });
 
-function rectsOverlap(
-  a: { minX: number; minY: number; maxX: number; maxY: number },
-  b: { minX: number; minY: number; maxX: number; maxY: number },
-): boolean {
-  return a.minX < b.maxX && a.maxX > b.minX && a.minY < b.maxY && a.maxY > b.minY;
-}
+// 10. Multi-user & outfit storage key isolation
+test('buildPosterEditStorageKey isolates edits by userId and outfitKey', () => {
+  const k1 = buildPosterEditStorageKey('user-a', 'top:1|bottom:2');
+  const k2 = buildPosterEditStorageKey('user-a', 'top:1|bottom:3');
+  const k3 = buildPosterEditStorageKey('user-b', 'top:1|bottom:2');
 
-test('editorial-pink keeps hero-frame face safe zone unobstructed for 1..5 items', () => {
-  const safeZone = {
-    minX: HERO_FACE_SAFE_ZONE.x,
-    minY: HERO_FACE_SAFE_ZONE.y,
-    maxX: HERO_FACE_SAFE_ZONE.x + HERO_FACE_SAFE_ZONE.w,
-    maxY: HERO_FACE_SAFE_ZONE.y + HERO_FACE_SAFE_ZONE.h,
-  };
-
-  for (let count = 1; count <= 5; count += 1) {
-    const boxes = getDefaultPosterBoxes(count, undefined, 'editorial-pink');
-    for (const box of boxes) {
-      if (box.id === 'hero-frame') continue;
-      const rotated = getRotatedBoundingBox(box);
-      assert.equal(
-        rectsOverlap(rotated, safeZone),
-        false,
-        `count=${count} element=${box.id} overlaps face safe zone: ${JSON.stringify(rotated)} vs ${JSON.stringify(safeZone)}`,
-      );
-    }
-  }
-});
-
-test('all 3 templates generate valid non-empty draggable boxes for itemsCount 1..5 and enforce bottom-layer invariants', () => {
-  const templates: PosterThemeId[] = ['editorial-pink', 'sky-scrapbook', 'kraft-lookbook'];
-
-  for (const templateId of templates) {
-    const expectedBottomId = getLockedBottomElementId(templateId);
-    for (let count = 1; count <= 5; count += 1) {
-      const boxes = getDefaultPosterBoxes(count, ['衬衫', '牛仔裤', '风衣', '乐福鞋', '腋下包'], templateId);
-      assert.ok(boxes.length > count, `template=${templateId} count=${count} should have base + items`);
-      assert.equal(
-        boxes[0]?.id,
-        expectedBottomId,
-        `template=${templateId} count=${count} must lock ${expectedBottomId} at bottom layer`,
-      );
-
-      for (const box of boxes) {
-        assert.ok(box.w > 0 && box.h > 0, `box ${box.id} in ${templateId} must have positive dims`);
-        assert.ok(Number.isFinite(box.x) && Number.isFinite(box.y));
-        assert.ok(Number.isFinite(box.angle));
-      }
-
-      const garmentIds = boxes.filter((b) => b.kind === 'garment').map((b) => b.id);
-      assert.equal(garmentIds.length, count, `template=${templateId} should have ${count} garments`);
-
-      if (templateId === 'sky-scrapbook') {
-        const calloutIds = boxes.filter((b) => b.kind === 'callout').map((b) => b.id);
-        assert.equal(calloutIds.length, count, 'sky-scrapbook must include matching callouts');
-        assert.ok(boxes.some((b) => b.id === 'total'));
-      }
-
-      if (templateId === 'kraft-lookbook') {
-        assert.ok(boxes.some((b) => b.id === 'header-tape'));
-        assert.ok(boxes.some((b) => b.id === 'footer-signature'));
-      }
-
-      if (templateId === 'editorial-pink') {
-        assert.ok(boxes.some((b) => b.id === 'hero-frame'));
-        assert.ok(boxes.some((b) => b.id === 'person'));
-        assert.ok(boxes.some((b) => b.id === 'caption-top'));
-        assert.ok(boxes.some((b) => b.id === 'caption-bottom'));
-      }
-    }
-  }
-});
-
-test('enforceBottomLayer keeps hero-frame/person pinned beneath foreground items', () => {
-  assert.deepEqual(
-    enforceBottomLayer(['garment-0', 'person', 'hero-frame', 'caption-top'], 'hero-frame'),
-    ['hero-frame', 'garment-0', 'person', 'caption-top'],
-  );
-  assert.deepEqual(
-    enforceBottomLayer(['garment-0', 'callout-0', 'person', 'total'], 'person'),
-    ['person', 'garment-0', 'callout-0', 'total'],
-  );
-});
-
-test('clampPosterOffset keeps dragged elements inside visible canvas bounds and resolvePosterZOrder puts brought-to-front last', () => {
-  const box = { x: 100, y: 500, w: 280, h: 320 };
-  const farLeft = clampPosterOffset(box, { dx: -5000, dy: -5000 });
-  assert.ok(box.x + farLeft.dx >= -box.w + 64);
-  assert.ok(box.y + farLeft.dy >= 80 - box.h + 64);
-
-  const farRight = clampPosterOffset(box, { dx: 5000, dy: 5000 });
-  assert.ok(box.x + farRight.dx <= POSTER_WIDTH - 64);
-  assert.ok(box.y + farRight.dy <= POSTER_HEIGHT - 64);
-
-  const nanSafe = clampPosterOffset(box, { dx: Number.NaN, dy: Number.POSITIVE_INFINITY });
-  assert.deepEqual(nanSafe, { dx: 0, dy: 0 });
-
-  const order = resolvePosterZOrder(
-    ['person', 'garment-0', 'note-0', 'total'],
-    ['unknown-id', 'note-0', 'person', 'note-0'],
-  );
-  assert.deepEqual(order, ['note-0', 'person', 'garment-0', 'total']);
-});
-
-test('poster layout storage keys isolate by userId, outfitKey, and templateId and normalize corrupted JSON safely', () => {
-  const k1 = buildPosterLayoutStorageKey('user-a', 'top:1|bottom:2', 'editorial-pink');
-  const k2 = buildPosterLayoutStorageKey('user-a', 'top:1|bottom:3', 'editorial-pink');
-  const k3 = buildPosterLayoutStorageKey('user-b', 'top:1|bottom:2', 'editorial-pink');
-  const k4 = buildPosterLayoutStorageKey('user-a', 'top:1|bottom:2', 'sky-scrapbook');
-  const k5 = buildPosterLayoutStorageKey('user-a', 'top:1|bottom:2', 'kraft-lookbook');
-
-  assert.ok(k1.startsWith('fitcheck:user-a:'));
+  assert.ok(k1.startsWith('fitcheck:user-a:poster-edits:split-lookbook:'));
   assert.notEqual(k1, k2);
   assert.notEqual(k1, k3);
-  assert.notEqual(k1, k4);
-  assert.notEqual(k1, k5);
-  assert.notEqual(k4, k5);
-
-  // Backwards-compatible 2-arg call defaults templateId safely
-  const kDefault = buildPosterLayoutStorageKey('user-a', 'top:1|bottom:2');
-  assert.ok(kDefault.includes(':default:'));
-
-  assert.equal(normalizePosterLayoutState(null), null);
-  assert.equal(normalizePosterLayoutState('bad'), null);
-
-  const parsed = normalizePosterLayoutState({
-    offsets: {
-      'garment-0': { dx: 24.5, dy: -12 },
-      broken: { dx: 'nope', dy: 10 },
-      nanItem: { dx: Number.NaN, dy: 10 },
-    },
-    zOrder: ['person', 123, '', 'garment-0'],
-    locked: true,
-  });
-  assert.deepEqual(parsed, {
-    offsets: {
-      'garment-0': { dx: 24.5, dy: -12 },
-    },
-    zOrder: ['person', 'garment-0'],
-    locked: true,
-  });
+  assert.notEqual(k2, k3);
+  assert.equal(buildPosterEditStorageKey('', ''), 'fitcheck:anon:poster-edits:split-lookbook:empty');
 });
 
-test('person/hero base elements support bounded drag offsets and persistence normalization', () => {
-  const personBox = getDefaultPosterBoxes(2, undefined, 'sky-scrapbook')[0];
-  assert.ok(personBox);
-  assert.equal(personBox.id, 'person');
-
-  const farTopLeft = clampPosterOffset(personBox, { dx: -5000, dy: -5000 });
-  assert.ok(personBox.x + farTopLeft.dx >= -personBox.w + 64);
-  assert.ok(personBox.y + farTopLeft.dy >= 80 - personBox.h + 64);
-
-  const farBottomRight = clampPosterOffset(personBox, { dx: 5000, dy: 5000 });
-  assert.ok(personBox.x + farBottomRight.dx <= POSTER_WIDTH - 64);
-  assert.ok(personBox.y + farBottomRight.dy <= POSTER_HEIGHT - 64);
-
-  const invalid = clampPosterOffset(personBox, { dx: Number.NaN, dy: Number.NEGATIVE_INFINITY });
-  assert.deepEqual(invalid, { dx: 0, dy: 0 });
-
-  const restored = normalizePosterLayoutState({
-    offsets: { person: { dx: -48, dy: 36.5 } },
-    zOrder: ['person', 'garment-0', 'total'],
-    locked: false,
-  });
-  assert.deepEqual(restored, {
-    offsets: { person: { dx: -48, dy: 36.5 } },
-    zOrder: ['person', 'garment-0', 'total'],
-    locked: false,
-  });
-});
-
-test('isOpaqueGarmentFilename detects hash/default upload names and preserves real titles', () => {
-  assert.equal(isOpaqueGarmentFilename('75de9a661292241a'), true);
-  assert.equal(isOpaqueGarmentFilename('download'), true);
-  assert.equal(isOpaqueGarmentFilename('IMG_20261230_1234'), true);
-  assert.equal(isOpaqueGarmentFilename('12345678'), true);
-  assert.equal(isOpaqueGarmentFilename('羊绒大衣'), false);
-  assert.equal(isOpaqueGarmentFilename('白色衬衫'), false);
-  assert.equal(isOpaqueGarmentFilename('黑色连帽外套'), false);
-});
-
-test('getDefaultPosterElementText surfaces price automatically when present and hides hash filenames when absent', () => {
-  const sampleItems = [
-    { slotLabel: '上装', name: '75de9a661292241a', priceYuan: 199, imageUrl: null },
-    { slotLabel: '下装', name: '75de9a6612922499', priceYuan: null, imageUrl: null },
-    { slotLabel: '外套', name: '米白羊羔毛外套', priceYuan: null, imageUrl: null },
-  ];
-
-  // kraft-lookbook garment labels
-  assert.equal(getDefaultPosterElementText('garment-0', 'kraft-lookbook', sampleItems), '1. ¥199');
-  assert.equal(getDefaultPosterElementText('garment-1', 'kraft-lookbook', sampleItems), '2. 下装');
-  assert.equal(getDefaultPosterElementText('garment-2', 'kraft-lookbook', sampleItems), '3. 米白羊羔毛外套');
-
-  // sky-scrapbook callouts
-  assert.equal(getDefaultPosterElementText('callout-0', 'sky-scrapbook', sampleItems), '上装\n¥199');
-  assert.equal(getDefaultPosterElementText('callout-1', 'sky-scrapbook', sampleItems), '下装');
-  assert.equal(getDefaultPosterElementText('callout-2', 'sky-scrapbook', sampleItems), '米白羊羔毛外套');
-  assert.equal(getDefaultPosterElementText('total', 'sky-scrapbook', sampleItems), 'TOTAL ¥199');
-
-  // editorial-pink optional price tag
-  assert.equal(getDefaultPosterElementText('garment-0', 'editorial-pink', sampleItems), '¥199');
-  assert.equal(getDefaultPosterElementText('garment-1', 'editorial-pink', sampleItems), '');
-});
-
-test('normalizePosterLayoutState persists and clamps textOverrides while remaining backward compatible', () => {
-  const longStr = 'A'.repeat(120);
-  const parsed = normalizePosterLayoutState({
-    offsets: { 'garment-0': { dx: 12, dy: -8 } },
-    zOrder: ['person', 'garment-0'],
-    locked: true,
-    textOverrides: {
-      'garment-0': '¥299 限量版',
-      'garment-1': '',
-      'garment-2': longStr,
-      badNumber: 42,
-    },
-  });
-
-  assert.deepEqual(parsed, {
-    offsets: { 'garment-0': { dx: 12, dy: -8 } },
-    zOrder: ['person', 'garment-0'],
-    locked: true,
-    textOverrides: {
-      'garment-0': '¥299 限量版',
-      'garment-1': '',
-      'garment-2': 'A'.repeat(60),
-    },
-  });
-});
-
-test('kraft-lookbook person box spans the enlarged tall left editorial frame and stays bottom-locked', () => {
-  const boxes = getDefaultPosterBoxes(2, ['外套', '浅蓝色公主裙'], 'kraft-lookbook');
-  const person = boxes[0];
-  assert.ok(person);
-  assert.equal(person.id, 'person');
-  assert.ok(person.x >= 50 && person.x + person.w <= 560, `x range invalid: ${person.x}..${person.x + person.w}`);
-  assert.ok(person.y <= 20, `person.y should reach near top border: ${person.y}`);
-  assert.ok(person.w >= 460, `person.w should be enlarged: ${person.w}`);
-  assert.ok(person.h >= 960, `person.h should be tall: ${person.h}`);
-  assert.ok(person.y + person.h <= 1010, `person bottom should align near scalloped lace: ${person.y + person.h}`);
-});
-
-test('computePaddingCompensatedStickerRect scales visible cutout without shrinking from shadow padding', () => {
-  // Inner cutout is 400x800, padded sticker has 70px transparent shadow margin on each side (540x940)
-  const rect = computePaddingCompensatedStickerRect(
-    { w: 400, h: 800 },
-    { w: 540, h: 940 },
-    484,
-    980,
-    true,
-  );
-  assert.ok(rect);
-  // scale = min(484/400, 980/800) = 1.21 -> visible cutout fills full 484px width (not shrunk to 484 * 400/540 = 358px)
-  assert.ok(Math.abs(rect.visW - 484) < 0.01);
-  assert.ok(Math.abs(rect.visH - 968) < 0.01);
-  assert.ok(rect.w > rect.visW && rect.h > rect.visH);
-  // Bottom-aligned visible edge lands at +boxH/2 = 490
-  const padY = (940 - 800) / 2;
-  const scale = rect.visW / 400;
-  assert.ok(Math.abs(rect.y + padY * scale + rect.visH - 490) < 0.01);
-
-  assert.equal(computePaddingCompensatedStickerRect({ w: 0, h: 800 }, { w: 540, h: 940 }, 484, 980), null);
-  assert.equal(computePaddingCompensatedStickerRect({ w: 400, h: 800 }, { w: -1, h: 940 }, 484, 980), null);
-});
-
+// 11. Retain navbar brand PNG check
 test('public/images/fitcheck-lace-title.png exists and is a valid non-empty PNG', () => {
   const filePath = path.join(process.cwd(), 'public', 'images', 'fitcheck-lace-title.png');
   assert.ok(fs.existsSync(filePath), 'lace title image asset must exist');
