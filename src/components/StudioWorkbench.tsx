@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { type ClipboardEvent, type DragEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiErrorDiagnosisModal } from '@/components/ApiErrorDiagnosisModal';
 import { OutfitPosterModal } from '@/components/OutfitPosterModal';
@@ -269,6 +270,7 @@ export function StudioWorkbench({
   initialWardrobeItems = [],
   initialLooks = [],
 }: StudioWorkbenchProps) {
+  const router = useRouter();
   // Left column: library items + tabs + daily wardrobe local thumbs
   const [mobilePanel, setMobilePanel] = useState<'wardrobe' | 'stage' | 'report'>('stage');
   const [activeTab, setActiveTab] = useState<StudioCategoryTab>('top');
@@ -1283,6 +1285,7 @@ export function StudioWorkbench({
 
       setPlaceholderPreviewUrl(null);
       setResultImageUrl(data.resultImageDataUrl);
+      router.refresh();
       const resolvedProviderLabel = formatTryOnModelLabel(
         data.provider ?? defaultTryOnProvider,
         data.model,
@@ -1483,6 +1486,7 @@ export function StudioWorkbench({
 
       const newAnalysisId = data.analysis.id;
       setAnalyses((prev) => [data.analysis!, ...prev.filter((a) => a.id !== newAnalysisId)]);
+      router.refresh();
       pendingRecallAnalysisIdRef.current = null;
       setSelectedAnalysisId(newAnalysisId);
       setUnlinkedTryOnSelected(false);
@@ -1603,6 +1607,7 @@ export function StudioWorkbench({
         const savedLook = data.look;
         setLooks((prev) => [savedLook, ...prev.filter((l) => l.id !== savedLook.id)]);
       }
+      router.refresh();
       setShowSaveModal(false);
       setSavePrice('');
       setSaveGroup('');
@@ -1642,6 +1647,7 @@ export function StudioWorkbench({
       if (deletedLookIds.length > 0) {
         const idSet = new Set(deletedLookIds);
         setLooks((prev) => prev.filter((l) => !idSet.has(l.id)));
+        router.refresh();
       }
       setLocalTryOnRecords((prev) => prev.filter((x) => x.rec.key !== rec.key));
 

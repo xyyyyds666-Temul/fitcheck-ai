@@ -22,6 +22,7 @@ import {
   getUserDailyFreeTryOnUsage,
   getUserDailyTryOnScopeKey,
 } from './quota';
+import { invalidateUserQuotaCache } from './read-cache';
 import {
   TRYON_SLOT_KEYS,
   type TryOnAvatarSource,
@@ -448,12 +449,14 @@ export async function runTryOnForUser(
           { isClearlyUnbilled: true },
         );
       }
+      invalidateUserQuotaCache(userId);
 
       if (effectiveProvider !== 'mock') {
         const globalCap = getDailyLiveTryOnCap();
         reservedGlobalSlot = await tryAcquireAtomicCounterSlot(db, globalCapKey, globalCap, nowDate);
         if (!reservedGlobalSlot) {
           await releaseAtomicCounterSlot(db, userScopeKey, nowDate);
+          invalidateUserQuotaCache(userId);
           reservedUserSlot = false;
           throw new TryOnProviderError(
             'LIVE_TRYON_DAILY_CAP_REACHED',
@@ -524,6 +527,7 @@ export async function runTryOnForUser(
       }
       if (reservedUserSlot) {
         await releaseAtomicCounterSlot(db, userScopeKey, nowDate);
+        invalidateUserQuotaCache(userId);
       }
     } else if (reservedGlobalSlot) {
       // Conservative retention for uncertain/timeout/5xx/parse-failure billing states.
@@ -534,6 +538,7 @@ export async function runTryOnForUser(
     // Also roll back user slot if global counter DB write threw before provider call.
     if (reservedUserSlot && !reservedGlobalSlot) {
       await releaseAtomicCounterSlot(db, userScopeKey, nowDate);
+      invalidateUserQuotaCache(userId);
     }
     throw new TryOnProviderError(
       'INTERNAL_ERROR',

@@ -2,7 +2,12 @@ import { createHash } from 'node:crypto';
 import type { PrismaClient } from '@prisma/client';
 import * as React from 'react';
 import type { PublicUser } from './auth';
-import { getPrismaClient } from './db';
+import { getPrismaClient, isDefaultPrismaClient } from './db';
+import {
+  captureUserEpoch,
+  getCachedQuotaDisplay,
+  setCachedQuotaDisplay,
+} from './read-cache';
 
 export type VlmProviderKind = 'mock' | 'zhipu' | 'dashscope';
 export type TryOnProviderKind = 'mock' | 'dashscope' | 'volcengine';
@@ -83,14 +88,34 @@ export function getUserDailyTryOnScopeKey(
   return `tryon:user:${digest}:${dayKey}`;
 }
 
+export interface QuotaReadCacheOptions {
+  useReadCache?: boolean;
+  forceCacheForTest?: boolean;
+  cacheTtlMs?: number;
+}
+
 export async function getUserDailyFreeTryOnUsage(
   userIdOrEmail: string,
   db: PrismaClient = getPrismaClient(),
   nowMs: number = Date.now(),
   emailOverride?: string | null,
+  options: QuotaReadCacheOptions = {},
 ): Promise<{ dayKey: string; limit: number; used: number; remaining: number }> {
   const dayKey = formatShanghaiDayKey(nowMs);
   const limit = getDailyFreeTryOnLimit();
+  const canUseCache =
+    options.useReadCache === true &&
+    (options.forceCacheForTest === true || isDefaultPrismaClient(db));
+
+  let capturedUserEpoch: number | undefined;
+  if (canUseCache) {
+    const cached = getCachedQuotaDisplay(userIdOrEmail, dayKey, nowMs);
+    if (cached) {
+      return cached;
+    }
+    capturedUserEpoch = captureUserEpoch(userIdOrEmail);
+  }
+
   const identityKey =
     emailOverride && emailOverride.trim()
       ? `email:${emailOverride.trim().toLowerCase()}`
@@ -103,12 +128,20 @@ export async function getUserDailyFreeTryOnUsage(
     select: { usedCount: true },
   });
   const used = Math.max(0, row?.usedCount ?? 0);
-  return {
+  const usage = {
     dayKey,
     limit,
     used,
     remaining: Math.max(0, limit - used),
   };
+
+  if (canUseCache) {
+    setCachedQuotaDisplay(userIdOrEmail, usage, nowMs, options.cacheTtlMs, {
+      expectedUserEpoch: capturedUserEpoch,
+    });
+  }
+
+  return usage;
 }
 
 export function buildQuotaSummary(
@@ -148,8 +181,12 @@ const requestCache: <T extends (...args: never[]) => unknown>(fn: T) => T =
   typeof React.cache === 'function' ? React.cache : (fn) => fn;
 
 const resolveDailyQuotaUsageForRequest = requestCache(
-  async (userId: string, email: string) =>
-    getUserDailyFreeTryOnUsage(userId, getPrismaClient(), Date.now(), email),
+  async (userId: string, email: string) => {
+    const db = getPrismaClient();
+    return getUserDailyFreeTryOnUsage(userId, db, Date.now(), email, {
+      useReadCache: isDefaultPrismaClient(db),
+    });
+  },
 );
 
 /**

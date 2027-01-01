@@ -232,6 +232,7 @@ export function CompareBoardClient({ userId, initialLooks }: CompareBoardClientP
       setLooks((prev) => prev.map((item) => (item.id === look.id ? data.look! : item)));
       recommendSeqRef.current += 1;
       setPkRecommendation(null);
+      router.refresh();
 
       if (nextFavorite) {
         if (!data.hasBodyProfile) {
@@ -287,6 +288,7 @@ export function CompareBoardClient({ userId, initialLooks }: CompareBoardClientP
       setLooks((prev) => prev.map((item) => (item.id === look.id ? data.look! : item)));
       recommendSeqRef.current += 1;
       setPkRecommendation(null);
+      router.refresh();
 
       if (!data.hasBodyProfile) {
         setFeedback({
@@ -335,6 +337,7 @@ export function CompareBoardClient({ userId, initialLooks }: CompareBoardClientP
       setPkRecommendation(null);
       setEditingGroupLookId(null);
       setEditingGroupValue('');
+      router.refresh();
       setFeedback({ tone: 'success', text: '已更新 PK 分组名称。' });
     } catch {
       setFeedback({ tone: 'error', text: '网络请求失败，请稍后重试。' });
@@ -380,6 +383,7 @@ export function CompareBoardClient({ userId, initialLooks }: CompareBoardClientP
       setLooks((prev) => prev.filter((item) => item.id !== look.id));
       recommendSeqRef.current += 1;
       setPkRecommendation(null);
+      router.refresh();
       setSelectedIds((prev) => {
         const next = prev.filter((id) => id !== look.id);
         if (next.length < MIN_PK_SELECTION) setShowPkPanel(false);

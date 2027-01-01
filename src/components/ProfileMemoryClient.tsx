@@ -793,6 +793,7 @@ export function ProfileMemoryClient({
         if (patchRes.ok) {
           currentPrivacyModeRef.current = 'L3_FULL_LOCAL';
           setPrivacyMode('L3_FULL_LOCAL');
+          router.refresh();
         }
       }
 

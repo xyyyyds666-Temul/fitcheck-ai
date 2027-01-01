@@ -2,6 +2,12 @@
 const nextConfig = {
   reactStrictMode: true,
   devIndicators: false,
+  experimental: {
+    staleTimes: {
+      dynamic: 30,
+      static: 180,
+    },
+  },
   async headers() {
     return [
       {

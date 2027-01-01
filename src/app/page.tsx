@@ -1,11 +1,9 @@
 import Link from 'next/link';
 import { OnboardingWizardModal } from '@/components/OnboardingWizardModal';
 import { StudioWorkbench } from '@/components/StudioWorkbench';
-import { listUserGarmentAnalyses } from '@/lib/analyze';
 import { getCurrentUser } from '@/lib/auth';
-import { listUserLooks } from '@/lib/looks';
-import { listWardrobeItems } from '@/lib/profile';
-import { getCachedLiveQuotaSummary } from '@/lib/quota';
+import { getPrismaClient, isDefaultPrismaClient } from '@/lib/db';
+import { loadHomePageData } from '@/lib/home-data';
 
 export default async function HomePage() {
   const user = await getCurrentUser();
@@ -59,12 +57,12 @@ export default async function HomePage() {
     );
   }
 
-  const [quota, initialAnalyses, initialWardrobeItems, initialLooks] = await Promise.all([
-    getCachedLiveQuotaSummary(user),
-    listUserGarmentAnalyses(user.id, 16),
-    listWardrobeItems(user.id),
-    listUserLooks(user.id),
-  ]);
+  const db = getPrismaClient();
+  const { quota, initialAnalyses, initialWardrobeItems, initialLooks } = await loadHomePageData(
+    user,
+    db,
+    { useReadCache: isDefaultPrismaClient(db) },
+  );
 
   return (
     <div className="space-y-4">
