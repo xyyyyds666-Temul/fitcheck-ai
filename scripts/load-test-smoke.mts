@@ -134,7 +134,7 @@ async function main() {
     console.log('=== FitCheck AI Smoke Load Test ===');
     console.log(`OS: ${os.type()} ${os.release()} (${os.arch()})`);
     console.log(`Node: ${process.version}`);
-    console.log(`Mode: VLM_PROVIDER=mock, TRYON_PROVIDER=mock, Isolated SQLite`);
+    console.log(`Mode: VLM_PROVIDER=mock, TRYON_PROVIDER=mock, Isolated PostgreSQL Schema`);
     console.log('');
 
     const { user: analyzeUser, sessionToken: analyzeToken } = await registerAccount(

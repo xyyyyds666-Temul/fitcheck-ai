@@ -363,7 +363,7 @@
 ## 七、专属试衣模特生成接口（已落地，契约冻结）
 
 ### `POST /api/model-avatar`（需登录，同源 JSON ≤ 10MB；**默认关闭**）
-- **默认开关 `MODEL_AVATAR_ENABLED`**：默认值为 `"false"`。在通过 CSRF 同源校验（`403`）与登录鉴权（`401`）后，若 `MODEL_AVATAR_ENABLED !== "true"`，直接短路返回 `410 MODEL_AVATAR_DISABLED`（`Cache-Control: no-store, max-age=0`），**不读取请求体、不预扣额度、不获取并发锁**：
+- **默认开关 `MODEL_AVATAR_ENABLED`**：默认值为 `"false"`（校验时会 `trim().toLowerCase() === "true"`）。在通过 CSRF 同源校验（`403`）与登录鉴权（`401`）后，若未开启，直接短路返回 `410 MODEL_AVATAR_DISABLED`（`Cache-Control: no-store, max-age=0`），**不读取请求体、不预扣额度、不获取并发锁**：
   ```json
   {
     "error": "MODEL_AVATAR_DISABLED",
@@ -413,6 +413,7 @@
   - `400`：`UNEXPECTED_FIELD`、`INVALID_BYOK_KEY`、`INVALID_IMAGE_DATA`、`INVALID_DATA_URL`、`UNSUPPORTED_IMAGE_MIME`、`CORRUPT_BASE64`、`IMAGE_TOO_SMALL`、`INVALID_IMAGE_MAGIC`、`IMAGE_MIME_MISMATCH`、`UNSAFE_IMAGE_DIMENSIONS`、`INVALID_JSON`、`INVALID_PAYLOAD`、`READ_BODY_FAILED`；
   - `401`：`UNAUTHORIZED`（未登录）、`UPSTREAM_AUTH_FAILED`（火山方舟 Key 无效或未开通 Seedream）；
   - `403`：CSRF 同源校验拒绝；
+  - `410`：`MODEL_AVATAR_DISABLED`（默认关闭，需显式设置 `MODEL_AVATAR_ENABLED="true"` 才启用）；
   - `413`：`PAYLOAD_TOO_LARGE`（请求体超 10MB）、`IMAGE_TOO_LARGE`（单张图片超上限）；
   - `415`：`UNSUPPORTED_MEDIA_TYPE`；
   - `429`：`GENERATION_IN_FLIGHT`、`DAILY_MODEL_AVATAR_LIMIT_REACHED`、`LIVE_TRYON_DAILY_CAP_REACHED`、`UPSTREAM_RATE_LIMITED`；

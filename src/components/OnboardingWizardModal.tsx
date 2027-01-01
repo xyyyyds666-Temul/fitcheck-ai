@@ -1,7 +1,7 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { type DragEvent, useEffect, useRef, useState } from 'react';
+import { type DragEvent, useEffect, useState } from 'react';
 import { saveLocalAvatar } from '@/lib/idb-media';
 import { processLocalAvatarImage } from '@/lib/image-privacy';
 import { BODY_SHAPE_OPTIONS } from '@/lib/profile-shared';
@@ -81,7 +81,6 @@ export function OnboardingWizardModal({
   const [dimensionPreferences, setDimensionPreferences] = useState<DimensionPreferences>({});
   const [savingProfile, setSavingProfile] = useState(false);
   const [stepError, setStepError] = useState<string | null>(null);
-  const profileSavedRef = useRef(false);
 
   useEffect(() => {
     if (hasBodyProfile) return;
@@ -102,10 +101,6 @@ export function OnboardingWizardModal({
       // Ignore restricted storage.
     }
     setOpen(false);
-    if (profileSavedRef.current) {
-      window.dispatchEvent(new CustomEvent('fitcheck:avatar-updated'));
-      router.refresh();
-    }
   }
 
   async function ingestPhotoFile(file: File | undefined) {
@@ -211,7 +206,6 @@ export function OnboardingWizardModal({
         width: photoMeta?.width ?? 512,
         height: photoMeta?.height ?? 768,
       });
-      profileSavedRef.current = true;
 
       try {
         localStorage.setItem(buildDismissKey(userId), '1');

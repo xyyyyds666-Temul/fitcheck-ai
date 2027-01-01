@@ -1,6 +1,6 @@
 # FitCheck AI Day 7 冒烟压测报告
 
-> 本次压测基于零新增依赖的纯 Node/TypeScript 脚本 [`scripts/load-test-smoke.mts`](../scripts/load-test-smoke.mts)，全程使用隔离临时 SQLite 数据库（不触碰 `prisma/dev.db`），外部 AI 接口强制走 Mock 模式（`VLM_PROVIDER=mock`、`TRYON_PROVIDER=mock`）。
+> 本报告记录早期 SQLite 基线压测数据；当前仓库已迁至托管 PostgreSQL（Supabase + 全表 RLS），最新压测脚本 [`scripts/load-test-smoke.mts`](../scripts/load-test-smoke.mts) 使用 `createIsolatedTestDatabase` 独立临时 PostgreSQL schema 隔离（不触碰 `public` 业务数据），外部 AI 接口强制走 Mock 模式（`VLM_PROVIDER=mock`、`TRYON_PROVIDER=mock`）。
 
 ## 1. 测试环境
 

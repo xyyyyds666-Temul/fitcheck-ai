@@ -1,14 +1,26 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PrismaClient } from '@prisma/client';
 
-const MIGRATION_FILES = [
-  'prisma/migrations/0001_init/migration.sql',
-  'prisma/migrations/0002_enable_rls/migration.sql',
-];
-
 let cachedMigrationStatements: string[] | null = null;
+
+function getMigrationFiles(): string[] {
+  const migrationsRoot = join(process.cwd(), 'prisma', 'migrations');
+  const entries = readdirSync(migrationsRoot, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort((a, b) => a.localeCompare(b));
+
+  const files: string[] = [];
+  for (const dirName of entries) {
+    const sqlPath = join(migrationsRoot, dirName, 'migration.sql');
+    if (existsSync(sqlPath)) {
+      files.push(sqlPath);
+    }
+  }
+  return files;
+}
 
 function splitSqlStatements(sql: string): string[] {
   return sql
@@ -27,8 +39,8 @@ function getMigrationStatements(): string[] {
   if (cachedMigrationStatements) return cachedMigrationStatements;
 
   const statements: string[] = [];
-  for (const relPath of MIGRATION_FILES) {
-    const raw = readFileSync(join(process.cwd(), relPath), 'utf8');
+  for (const fullPath of getMigrationFiles()) {
+    const raw = readFileSync(fullPath, 'utf8');
     for (const stmt of splitSqlStatements(raw)) {
       // Never touch the public schema from isolated test setup.
       if (/^CREATE\s+SCHEMA\b/i.test(stmt)) continue;
@@ -52,20 +64,19 @@ function buildSafeSchemaName(prefix: string): string {
 }
 
 function loadTestEnvFallback(): void {
-  if (process.env.TEST_DATABASE_URL?.trim() || process.env.DATABASE_URL?.trim()) {
+  if (process.env.TEST_DATABASE_URL?.trim()) {
     return;
   }
   const envPath = join(process.cwd(), '.env');
   if (!existsSync(envPath)) return;
   const content = readFileSync(envPath, 'utf8');
   for (const rawLine of content.split(/\r?\n/)) {
-    const line = rawLine.trim();
+    const line = rawLine.trim().replace(/^export\s+/, '');
     if (!line || line.startsWith('#')) continue;
     const eqIdx = line.indexOf('=');
     if (eqIdx <= 0) continue;
     const key = line.slice(0, eqIdx).trim();
-    if (key !== 'TEST_DATABASE_URL' && key !== 'DATABASE_URL' && key !== 'DIRECT_URL') continue;
-    if (process.env[key]?.trim()) continue;
+    if (key !== 'TEST_DATABASE_URL') continue;
     let val = line.slice(eqIdx + 1).trim();
     if (
       (val.startsWith('"') && val.endsWith('"')) ||
@@ -79,10 +90,16 @@ function loadTestEnvFallback(): void {
 
 function resolvePostgresBaseUrl(): string {
   loadTestEnvFallback();
-  const baseUrl = process.env.TEST_DATABASE_URL?.trim() || process.env.DATABASE_URL?.trim();
+  const baseUrl = process.env.TEST_DATABASE_URL?.trim();
   if (!baseUrl || (!baseUrl.startsWith('postgres://') && !baseUrl.startsWith('postgresql://'))) {
     throw new Error(
-      'TEST_DATABASE_URL or DATABASE_URL must be set to a PostgreSQL URI (postgres:// or postgresql://) to run isolated database tests.',
+      'TEST_DATABASE_URL must be explicitly set to a PostgreSQL URI (postgres:// or postgresql://) to run isolated database tests. Refusing to fall back to DATABASE_URL.',
+    );
+  }
+  const parsed = new URL(baseUrl);
+  if (parsed.searchParams.get('pgbouncer') === 'true' || parsed.port === '6543') {
+    throw new Error(
+      'TEST_DATABASE_URL must use a direct or Session Pooler connection (not PgBouncer transaction mode / port 6543) for schema-isolated DDL tests.',
     );
   }
   return baseUrl;
