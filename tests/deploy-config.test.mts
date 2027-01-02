@@ -1,0 +1,137 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import test, { afterEach } from 'node:test';
+import {
+  buildExpiredSessionCookieOptions,
+  buildSessionCookieOptions,
+} from '../src/lib/auth.ts';
+
+const ROOT = resolve(process.cwd());
+const mutableEnv = process.env as Record<string, string | undefined>;
+const ORIGINAL_NODE_ENV = mutableEnv.NODE_ENV;
+const ORIGINAL_APP_ORIGIN = mutableEnv.APP_ORIGIN;
+
+afterEach(() => {
+  if (ORIGINAL_NODE_ENV === undefined) {
+    delete mutableEnv.NODE_ENV;
+  } else {
+    mutableEnv.NODE_ENV = ORIGINAL_NODE_ENV;
+  }
+  if (ORIGINAL_APP_ORIGIN === undefined) {
+    delete mutableEnv.APP_ORIGIN;
+  } else {
+    mutableEnv.APP_ORIGIN = ORIGINAL_APP_ORIGIN;
+  }
+});
+
+test('buildSessionCookieOptions and buildExpiredSessionCookieOptions share fail-closed secure policy', () => {
+  const expiresAt = new Date('2027-02-01T00:00:00.000Z');
+
+  mutableEnv.NODE_ENV = 'development';
+  delete mutableEnv.APP_ORIGIN;
+  assert.equal(buildSessionCookieOptions(expiresAt).secure, false);
+  assert.equal(buildExpiredSessionCookieOptions().secure, false);
+
+  mutableEnv.NODE_ENV = 'production';
+  delete mutableEnv.APP_ORIGIN;
+  assert.equal(buildSessionCookieOptions(expiresAt).secure, true);
+  assert.equal(buildExpiredSessionCookieOptions().secure, true);
+
+  mutableEnv.APP_ORIGIN = 'https://fitcheck.example.com';
+  assert.equal(buildSessionCookieOptions(expiresAt).secure, true);
+  assert.equal(buildExpiredSessionCookieOptions().secure, true);
+
+  mutableEnv.APP_ORIGIN = 'not-a-valid-url';
+  assert.equal(buildSessionCookieOptions(expiresAt).secure, true);
+  assert.equal(buildExpiredSessionCookieOptions().secure, true);
+
+  mutableEnv.APP_ORIGIN = 'http://123.56.78.90';
+  const httpOpts = buildSessionCookieOptions(expiresAt);
+  const expiredOpts = buildExpiredSessionCookieOptions();
+  assert.equal(httpOpts.secure, false);
+  assert.equal(expiredOpts.secure, false);
+  assert.equal(expiredOpts.maxAge, 0);
+  assert.equal(httpOpts.httpOnly, true);
+  assert.equal(httpOpts.sameSite, 'lax');
+  assert.equal(httpOpts.path, '/');
+
+  for (const routeFile of ['src/app/api/auth/logout/route.ts', 'src/app/api/auth/destroy/route.ts']) {
+    const src = readFileSync(resolve(ROOT, routeFile), 'utf8');
+    assert.match(src, /buildExpiredSessionCookieOptions\(\)/);
+  }
+});
+
+test('next.config.mjs enables standalone output for compact Docker image', () => {
+  const nextConfig = readFileSync(resolve(ROOT, 'next.config.mjs'), 'utf8');
+  assert.match(nextConfig, /output\s*:\s*['"]standalone['"]/);
+});
+
+test('Dockerfile follows non-root, standalone, matching OpenSSL prisma-cli, and pinned version rules', () => {
+  const pkg = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8')) as {
+    devDependencies: { prisma: string };
+  };
+  const dockerfile = readFileSync(resolve(ROOT, 'Dockerfile'), 'utf8');
+
+  assert.match(dockerfile, /USER nextjs/);
+  assert.match(dockerfile, /COPY --from=builder \/app\/\.next\/standalone \.\//);
+  assert.match(dockerfile, /HOSTNAME="0\.0\.0\.0"/);
+  assert.match(dockerfile, /HEALTHCHECK/);
+  assert.ok(
+    dockerfile.includes(`prisma@${pkg.devDependencies.prisma}`),
+    `Expected Dockerfile to pin prisma@${pkg.devDependencies.prisma}`,
+  );
+
+  // Verify prisma-cli stage installs openssl and targets debian-openssl-3.0.x matching runner stage.
+  const prismaCliStage =
+    dockerfile.split(/AS prisma-cli/)[1]?.split(/FROM node:/)[0] ?? '';
+  assert.match(prismaCliStage, /openssl/, 'prisma-cli stage must install openssl');
+  assert.match(
+    prismaCliStage,
+    /PRISMA_CLI_BINARY_TARGETS=debian-openssl-3\.0\.x/,
+    'prisma-cli stage must target debian-openssl-3.0.x',
+  );
+
+  const entrypoint = readFileSync(resolve(ROOT, 'docker-entrypoint.sh'), 'utf8');
+  assert.match(entrypoint, /prisma migrate deploy/);
+  assert.match(entrypoint, /CHANGE_ME_/);
+  assert.equal(entrypoint.includes('\r'), false, 'docker-entrypoint.sh must use LF line endings');
+});
+
+test('docker-compose.yml keeps db and web internal-only and exposes only caddy 80/443', () => {
+  const compose = readFileSync(resolve(ROOT, 'docker-compose.yml'), 'utf8');
+  assert.match(compose, /POSTGRES_PASSWORD:\s*\$\{POSTGRES_PASSWORD:\?/);
+  assert.match(compose, /"80:80"/);
+  assert.match(compose, /"443:443"/);
+  assert.equal(/network_mode\s*:\s*['"]?host/.test(compose), false, 'must not use host network mode');
+
+  const dbSection = compose.split(/\n  web:/)[0];
+  assert.equal(/\n\s+ports:/.test(dbSection), false, 'db service must not expose host ports');
+
+  const webSection = compose.split(/\n  web:/)[1]?.split(/\n  caddy:/)[0] ?? '';
+  assert.equal(/\n\s+ports:/.test(webSection), false, 'web service must not expose host ports');
+});
+
+test('.dockerignore, Caddyfile, and backup/restore scripts satisfy deployment guardrails', () => {
+  const dockerignore = readFileSync(resolve(ROOT, '.dockerignore'), 'utf8');
+  const ignoreLines = dockerignore.split(/\r?\n/);
+  for (const entry of ['.env', '.env.*', '.git', 'node_modules', 'backups', '**/*.db', 'prisma/*.db*']) {
+    assert.ok(ignoreLines.includes(entry), `Expected .dockerignore to exclude ${entry}`);
+  }
+
+  const caddyfile = readFileSync(resolve(ROOT, 'Caddyfile'), 'utf8');
+  const maxSizeMatch = caddyfile.match(/max_size\s+(\d+)MB/i);
+  assert.ok(maxSizeMatch, 'Caddyfile must configure request_body max_size');
+  assert.ok(Number(maxSizeMatch[1]) >= 25, 'Caddyfile max_size must accommodate 24MB analyze payloads');
+
+  const backupScript = readFileSync(resolve(ROOT, 'scripts/backup-db.sh'), 'utf8');
+  assert.equal(backupScript.includes('\r'), false, 'backup-db.sh must use LF line endings');
+  assert.equal(/pg_dump[^\n]*\|\s*gzip/.test(backupScript), false, 'backup-db.sh must not pipe pg_dump into gzip');
+  assert.match(backupScript, /\[ ! -s "\$TMP_SQL" \]/);
+
+  const restoreScript = readFileSync(resolve(ROOT, 'scripts/restore-db.sh'), 'utf8');
+  assert.equal(restoreScript.includes('\r'), false, 'restore-db.sh must use LF line endings');
+  assert.equal(/gunzip[^\n]*\|\s*docker compose/.test(restoreScript), false, 'restore-db.sh must not pipe gunzip into psql');
+  assert.match(restoreScript, /psql -1 -v ON_ERROR_STOP=1/);
+  assert.match(restoreScript, /BACKUP_DIR_ABS=/);
+});

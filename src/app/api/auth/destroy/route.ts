@@ -1,5 +1,9 @@
 import { NextResponse } from 'next/server';
-import { SESSION_COOKIE_NAME, requireApiUser } from '@/lib/auth';
+import {
+  SESSION_COOKIE_NAME,
+  buildExpiredSessionCookieOptions,
+  requireApiUser,
+} from '@/lib/auth';
 import {
   ProfileValidationError,
   assertAllowedTopLevelKeys,
@@ -24,13 +28,7 @@ export async function POST(request: Request) {
       requireExpectedUserId: true,
     });
     const response = NextResponse.json({ ok: true, ...result }, { status: 200 });
-    response.cookies.set(SESSION_COOKIE_NAME, '', {
-      httpOnly: true,
-      sameSite: 'lax',
-      secure: process.env.NODE_ENV === 'production',
-      path: '/',
-      maxAge: 0,
-    });
+    response.cookies.set(SESSION_COOKIE_NAME, '', buildExpiredSessionCookieOptions());
     return response;
   } catch (err) {
     if (err instanceof ProfileValidationError) {

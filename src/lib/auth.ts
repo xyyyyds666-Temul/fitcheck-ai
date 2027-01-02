@@ -349,13 +349,38 @@ export async function revokeSessionByToken(
   }
 }
 
+function shouldUseSecureSessionCookie(): boolean {
+  if (process.env.NODE_ENV !== 'production') {
+    return false;
+  }
+  const configuredOrigin = process.env.APP_ORIGIN?.trim();
+  if (!configuredOrigin) {
+    return true;
+  }
+  try {
+    return new URL(configuredOrigin).protocol !== 'http:';
+  } catch {
+    return true;
+  }
+}
+
 export function buildSessionCookieOptions(expiresAt: Date) {
   return {
     httpOnly: true,
     sameSite: 'lax' as const,
-    secure: process.env.NODE_ENV === 'production',
+    secure: shouldUseSecureSessionCookie(),
     path: '/',
     expires: expiresAt,
+  };
+}
+
+export function buildExpiredSessionCookieOptions() {
+  return {
+    httpOnly: true,
+    sameSite: 'lax' as const,
+    secure: shouldUseSecureSessionCookie(),
+    path: '/',
+    maxAge: 0,
   };
 }
 

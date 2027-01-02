@@ -21,9 +21,11 @@ tests/*.db-journal
 .env
 .env.*
 !.env.example
+!.env.production.example
 
 # Cross-review & evaluation runtime outputs
 .ocr/
+backups/
 evals/results/
 evals/*.db
 evals/*.db-journal

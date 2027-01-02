@@ -1,0 +1,12 @@
+{$SITE_ADDRESS::80} {
+	encode zstd gzip
+
+	request_body {
+		max_size 26MB
+	}
+
+	reverse_proxy web:3000 {
+		header_up X-Real-IP {remote_host}
+		flush_interval -1
+	}
+}
