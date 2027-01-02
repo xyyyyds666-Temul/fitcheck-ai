@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import test, { afterEach } from 'node:test';
@@ -6,6 +7,11 @@ import {
   buildExpiredSessionCookieOptions,
   buildSessionCookieOptions,
 } from '../src/lib/auth.ts';
+import {
+  computeCompactDataUrlCacheKey,
+  computeTryOnSignature,
+  sha256HexFallback,
+} from '../src/lib/tryon-shared.ts';
 
 const ROOT = resolve(process.cwd());
 const mutableEnv = process.env as Record<string, string | undefined>;
@@ -161,4 +167,60 @@ test('.dockerignore, Caddyfile, and backup/restore scripts satisfy deployment gu
   assert.equal(/gunzip[^\n]*\|\s*docker compose/.test(restoreScript), false, 'restore-db.sh must not pipe gunzip into psql');
   assert.match(restoreScript, /psql -1 -v ON_ERROR_STOP=1/);
   assert.match(restoreScript, /BACKUP_DIR_ABS=/);
+});
+
+test('sha256HexFallback matches node:crypto across empty, NIST, padding-boundary, UTF-8, and data URL inputs', () => {
+  const samples = [
+    '',
+    'abc',
+    'a'.repeat(55),
+    'a'.repeat(56),
+    'a'.repeat(64),
+    'a'.repeat(128),
+    '中文穿搭试穿数据-🧥👗-2027',
+    'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/',
+  ];
+
+  const encoder = new TextEncoder();
+  for (const sample of samples) {
+    const expected = createHash('sha256').update(sample, 'utf8').digest('hex');
+    const actual = sha256HexFallback(encoder.encode(sample));
+    assert.equal(actual, expected, `SHA-256 mismatch for input length ${sample.length}`);
+  }
+});
+
+test('try-on hashing falls back cleanly without crypto.subtle on plain HTTP origins', async () => {
+  const dataUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  const signatureInput = {
+    avatarSource: 'L3_FULL_LOCAL' as const,
+    presetAvatarId: null,
+    avatarImageDataUrl: dataUrl,
+    slots: {
+      top: { label: '白色衬衫', imageDataUrl: dataUrl, analysisId: null },
+    },
+    speedMode: 'fast' as const,
+  };
+
+  const nativeCacheKey = await computeCompactDataUrlCacheKey(dataUrl);
+  const nativeSignature = await computeTryOnSignature(signatureInput);
+
+  const originalDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+  Object.defineProperty(globalThis, 'crypto', {
+    value: { subtle: undefined },
+    configurable: true,
+    writable: true,
+  });
+
+  try {
+    const fallbackCacheKey = await computeCompactDataUrlCacheKey(dataUrl);
+    const fallbackSignature = await computeTryOnSignature(signatureInput);
+    assert.match(fallbackCacheKey, /^[0-9a-f]{64}$/);
+    assert.match(fallbackSignature, /^[0-9a-f]{64}$/);
+    assert.equal(fallbackCacheKey, nativeCacheKey);
+    assert.equal(fallbackSignature, nativeSignature);
+  } finally {
+    if (originalDescriptor) {
+      Object.defineProperty(globalThis, 'crypto', originalDescriptor);
+    }
+  }
 });
