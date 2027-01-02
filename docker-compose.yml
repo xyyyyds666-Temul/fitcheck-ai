@@ -31,6 +31,7 @@ services:
       context: .
       args:
         NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmmirror.com}
+        DEBIAN_MIRROR: ${DEBIAN_MIRROR-mirrors.aliyun.com}
     restart: unless-stopped
     depends_on:
       db:

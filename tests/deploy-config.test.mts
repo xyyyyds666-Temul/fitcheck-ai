@@ -67,11 +67,38 @@ test('next.config.mjs enables standalone output for compact Docker image', () =>
   assert.match(nextConfig, /output\s*:\s*['"]standalone['"]/);
 });
 
-test('Dockerfile follows non-root, standalone, matching OpenSSL prisma-cli, and pinned version rules', () => {
+test('Dockerfile follows non-root, standalone, shared China apt mirror base, matching OpenSSL prisma-cli, and pinned version rules', () => {
   const pkg = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8')) as {
     devDependencies: { prisma: string };
   };
   const dockerfile = readFileSync(resolve(ROOT, 'Dockerfile'), 'utf8');
+
+  assert.equal(dockerfile.includes('\r'), false, 'Dockerfile must use LF line endings');
+  assert.equal(
+    /^#\s*syntax=/m.test(dockerfile),
+    false,
+    'Dockerfile must not declare remote # syntax= frontend that blocks offline/China builds',
+  );
+  assert.match(dockerfile, /FROM node:22-bookworm-slim AS base/);
+  const baseStage = dockerfile.split(/AS base/)[1]?.split(/FROM base AS /)[0] ?? '';
+  assert.match(baseStage, /DEBIAN_MIRROR/);
+  assert.match(baseStage, /\*\[!a-zA-Z0-9\.-]\*/);
+  assert.match(
+    baseStage,
+    /sed -i "s\|deb\\\.debian\\\.org\|\$\{DEBIAN_MIRROR\}\|g" \/etc\/apt\/sources\.list\.d\/debian\.sources/,
+  );
+  assert.match(baseStage, /ca-certificates openssl/);
+
+  const aptInstallMatches = dockerfile.match(/apt-get install/g) ?? [];
+  assert.equal(aptInstallMatches.length, 1, 'Dockerfile should run apt-get install only once in base stage');
+
+  for (const stage of ['deps', 'prisma-cli', 'builder', 'runner']) {
+    assert.match(
+      dockerfile,
+      new RegExp(`FROM base AS ${stage}`),
+      `Stage ${stage} must inherit from shared base stage`,
+    );
+  }
 
   assert.match(dockerfile, /USER nextjs/);
   assert.match(dockerfile, /COPY --from=builder \/app\/\.next\/standalone \.\//);
@@ -82,10 +109,9 @@ test('Dockerfile follows non-root, standalone, matching OpenSSL prisma-cli, and 
     `Expected Dockerfile to pin prisma@${pkg.devDependencies.prisma}`,
   );
 
-  // Verify prisma-cli stage installs openssl and targets debian-openssl-3.0.x matching runner stage.
+  // Verify prisma-cli stage targets debian-openssl-3.0.x matching base/runner OpenSSL 3.
   const prismaCliStage =
-    dockerfile.split(/AS prisma-cli/)[1]?.split(/FROM node:/)[0] ?? '';
-  assert.match(prismaCliStage, /openssl/, 'prisma-cli stage must install openssl');
+    dockerfile.split(/AS prisma-cli/)[1]?.split(/FROM base AS /)[0] ?? '';
   assert.match(
     prismaCliStage,
     /PRISMA_CLI_BINARY_TARGETS=debian-openssl-3\.0\.x/,
@@ -101,6 +127,7 @@ test('Dockerfile follows non-root, standalone, matching OpenSSL prisma-cli, and 
 test('docker-compose.yml keeps db and web internal-only and exposes only caddy 80/443', () => {
   const compose = readFileSync(resolve(ROOT, 'docker-compose.yml'), 'utf8');
   assert.match(compose, /POSTGRES_PASSWORD:\s*\$\{POSTGRES_PASSWORD:\?/);
+  assert.match(compose, /DEBIAN_MIRROR:\s*\$\{DEBIAN_MIRROR-mirrors\.aliyun\.com\}/);
   assert.match(compose, /"80:80"/);
   assert.match(compose, /"443:443"/);
   assert.equal(/network_mode\s*:\s*['"]?host/.test(compose), false, 'must not use host network mode');
